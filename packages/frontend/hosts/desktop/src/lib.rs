@@ -7,6 +7,7 @@
 #![deny(unsafe_code)]
 #![cfg(not(target_arch = "wasm32"))]
 
+pub mod backup_archive;
 pub mod cloud;
 pub mod compat_electron_storage;
 pub mod deep_link;

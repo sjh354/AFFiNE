@@ -13,6 +13,8 @@ use super::{
     i18n::{billing_strings, strings_for},
     workspace_profile::{WorkspaceAvatar, workspace_avatar},
 };
+#[cfg(not(target_arch = "wasm32"))]
+use super::{backup_page, i18n::backup_strings};
 use crate::{DesktopFlexExt, DesktopPalette, WorkspaceKind};
 
 pub(super) fn action(
@@ -83,9 +85,13 @@ impl SettingsModal {
         window: &mut Window,
         app: &mut App,
     ) -> Div {
+        #[cfg(not(target_arch = "wasm32"))]
+        let backup_visible = backup_page::is_visible(&self.shell, app);
         let state = self.shell.read(app).state();
         let t = strings_for(&state.display_language);
         let b = billing_strings(&state.display_language);
+        #[cfg(not(target_arch = "wasm32"))]
+        let bk = backup_strings(&state.display_language);
         let workspace = state.store.active_workspace().clone();
         let is_cloud = workspace.kind == WorkspaceKind::Cloud;
         let palette = self.palette;
@@ -105,10 +111,14 @@ impl SettingsModal {
         let compact = scroll.is_none();
         let mut item = |tab: Page| {
             let selection = selection.clone();
+            #[cfg(not(target_arch = "wasm32"))]
+            let label = tab.nav_label(t, b, bk);
+            #[cfg(target_arch = "wasm32")]
+            let label = tab.nav_label(t, b);
             let row = action(tab.id(), palette, stops, window, app, move |_, app| {
                 select(&selection, tab, app);
             })
-            .snapshot_text(tab.nav_label(t, b))
+            .snapshot_text(label)
             .bg(if page == tab {
                 palette.hover_color
             } else {
@@ -131,7 +141,7 @@ impl SettingsModal {
                         .text_color(icon_color),
                 )
             })
-            .child(div().min_w_0().truncate().child(tab.nav_label(t, b)))
+            .child(div().min_w_0().truncate().child(label))
         };
         let nav = div()
             .snapshot("desktop.settings.navigation", Some(MODAL_ID))
@@ -170,6 +180,14 @@ impl SettingsModal {
             } else {
                 &Page::GENERAL
             };
+            #[cfg(not(target_arch = "wasm32"))]
+            let general: Vec<Page> = general
+                .iter()
+                .copied()
+                .chain(billing.account.then_some(Page::Billing))
+                .chain(backup_visible.then_some(Page::Backup))
+                .collect();
+            #[cfg(target_arch = "wasm32")]
             let general: Vec<Page> = general
                 .iter()
                 .copied()
@@ -208,6 +226,13 @@ impl SettingsModal {
                 &Page::ALL
             };
             let tabs = tabs.iter().copied().flat_map(|tab| {
+                #[cfg(not(target_arch = "wasm32"))]
+                let extra: &[Page] = match tab {
+                    Page::Shortcuts => &[Page::Notifications, Page::Billing, Page::Backup],
+                    Page::Storage => &[Page::WorkspaceBilling, Page::License],
+                    _ => &[],
+                };
+                #[cfg(target_arch = "wasm32")]
                 let extra: &[Page] = match tab {
                     Page::Shortcuts => &[Page::Notifications, Page::Billing],
                     Page::Storage => &[Page::WorkspaceBilling, Page::License],
@@ -216,6 +241,8 @@ impl SettingsModal {
                 let shown = extra.iter().copied().filter(|page| match page {
                     Page::Notifications => notifications,
                     Page::Billing => billing.account,
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Page::Backup => backup_visible,
                     Page::WorkspaceBilling => billing.workspace,
                     _ => billing.license,
                 });

@@ -24,10 +24,12 @@ use ui::{PlatformWindow as _, audit_frame_snapshot, px};
 use ui_tokens::ThemeMode;
 
 use super::{
+    DesktopSession,
     collab_gallery_ports::{GalleryCloud, GalleryMembers, build_snapshot, demo_origin, demo_scope},
     start_session,
 };
 
+mod backup;
 mod billing;
 
 use billing::GalleryBilling;
@@ -303,7 +305,7 @@ impl WorkspaceMembersPort for OwnerMembers {
     }
 }
 
-fn click_snap(session: &super::DesktopSession, id: &str) -> Result<()> {
+pub(super) fn click_snap(session: &super::DesktopSession, id: &str) -> Result<()> {
     let snap = session.frame()?;
     if let Some(el) = snap.elements.get(id) {
         let b = el.bounds;
@@ -375,7 +377,7 @@ fn reveal(session: &super::DesktopSession, id: &str) -> Result<()> {
 }
 
 /// Saves one frame and adds its frame audit violations to `violations`.
-fn capture(
+pub(super) fn capture(
     session: &super::DesktopSession,
     out_dir: &std::path::Path,
     name: &str,
@@ -657,6 +659,8 @@ pub(super) fn run_settings_gallery(out_dir: PathBuf) -> Result<()> {
             &format!("settings-storage-local-zh-hans-{tag}"),
             &mut violations,
         )?;
+
+        backup::capture_backup_gallery(&out_dir, theme, tag, &mut violations)?;
     }
 
     if !violations.is_empty() {

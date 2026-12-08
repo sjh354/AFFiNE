@@ -664,6 +664,7 @@ fn open_sqlite_workspace_with_timeout(
         derived: crate::doc_store::DerivedCache::default(),
         writer: None,
         frozen_workspace_id: None,
+        archive_port: None,
         sqlite_backing: Some(SqliteLazyBacking::with_busy_timeout(
             path,
             space_id,

@@ -6,6 +6,10 @@ mod account_delete;
 mod account_page;
 mod account_profile;
 mod account_security;
+#[cfg(not(target_arch = "wasm32"))]
+mod backup_page;
+#[cfg(test)]
+mod backup_tests;
 mod billing_format;
 mod billing_page;
 mod controls;
@@ -97,6 +101,20 @@ fn dismiss(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn close_backup_prompt_if_open(
+    prompt: &Entity<backup_page::BackupDeletePrompt>,
+    window: &mut Window,
+    app: &mut App,
+) -> bool {
+    if prompt.read(app).open {
+        backup_page::BackupDeletePrompt::close(prompt, window, app);
+        true
+    } else {
+        false
+    }
+}
+
 impl RenderOnce for SettingsModal {
     fn render(self, window: &mut Window, app: &mut App) -> impl IntoElement {
         let viewport = window.viewport_size();
@@ -114,11 +132,15 @@ impl RenderOnce for SettingsModal {
         });
         let visit = billing_page::BillingVisit::keyed(window, app);
         let billing = self.billing_pages(visit.read(app).open, app);
+        #[cfg(not(target_arch = "wasm32"))]
+        let backup_visible = backup_page::is_visible(&self.shell, app);
         let state = self.shell.read(app).state();
         let is_cloud = state.store.active_workspace().kind == crate::WorkspaceKind::Cloud;
         let account_card = account_page::AccountCard::of(self.shell.read(app));
         let page = match *selection.read(app) {
             Page::Account if !account_card.opens_account() => Page::Appearance,
+            #[cfg(not(target_arch = "wasm32"))]
+            Page::Backup if !backup_visible => Page::Appearance,
             Page::Notifications if !account_card.shows_notifications() => Page::Appearance,
             Page::Billing if !billing.account => Page::Appearance,
             Page::Members if !is_cloud => Page::Preference,
@@ -129,6 +151,14 @@ impl RenderOnce for SettingsModal {
         let mode = state.theme;
         let workspace_id = state.store.active_workspace().id.clone();
         billing_page::BillingVisit::show(&visit, page, app);
+        #[cfg(not(target_arch = "wasm32"))]
+        if page != Page::Preference {
+            self.shell
+                .read(app)
+                .state()
+                .store
+                .clear_last_archive_error();
+        }
         let avatar_picker = workspace_profile::avatar_picker(window, app);
         if avatar_picker
             .read(app)
@@ -173,8 +203,14 @@ impl RenderOnce for SettingsModal {
         let close_down = close_focus.clone();
         let close_key_shell = shell.clone();
         let delete_prompt = workspace_pages::DeleteWorkspacePrompt::keyed(window, app);
+        #[cfg(not(target_arch = "wasm32"))]
+        let backup_state = backup_page::BackupPanelState::keyed(window, app);
+        #[cfg(not(target_arch = "wasm32"))]
+        let backup_prompt = backup_page::BackupDeletePrompt::keyed(window, app);
         let revoke_prompt = account_security::RevokeSessionPrompt::keyed(window, app);
         let account_prompt = account_delete::DeleteAccountPrompt::keyed(window, app);
+        #[cfg(not(target_arch = "wasm32"))]
+        let (tab_backup_prompt, key_backup_prompt) = (backup_prompt.clone(), backup_prompt.clone());
         let tab_account_prompt = account_prompt.clone();
         let key_account_prompt = account_prompt.clone();
         let key_account_shell = self.shell.downgrade();
@@ -214,6 +250,22 @@ impl RenderOnce for SettingsModal {
             window,
             app,
         );
+        #[cfg(not(target_arch = "wasm32"))]
+        let backup_overlay = pages::render_backup_delete_confirm_overlay(
+            &backup_prompt,
+            &backup_state,
+            &self.shell,
+            palette,
+            mode,
+            window,
+            app,
+        );
+        #[cfg(target_arch = "wasm32")]
+        let backup_overlay: Option<ui::AnyElement> = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        let tab_backup_open = tab_backup_prompt.read(app).open;
+        #[cfg(target_arch = "wasm32")]
+        let tab_backup_open = false;
         let modal = div()
             .id(MODAL_ID)
             .snapshot(MODAL_ID, Some("desktop.shell.root"))
@@ -228,6 +280,7 @@ impl RenderOnce for SettingsModal {
                     && !m.alt
                     && !m.platform
                     && !tab_delete_prompt.read(app).open
+                    && !tab_backup_open
                     && tab_revoke_prompt.read(app).target.is_none()
                     && !account_delete::DeleteAccountPrompt::is_open(&tab_account_prompt, app)
                     && stops.step(m.shift, window, app)
@@ -258,12 +311,21 @@ impl RenderOnce for SettingsModal {
                             window,
                             app,
                         );
-                    } else if !template_picker::close_if_open(&key_tpl_menu, app)
-                        && !language::close_if_open(&key_lang_menu, app)
-                        && !editor_page::close_date_format_if_open(&key_date_menu, app)
-                        && !workspace_profile::close_avatar_picker(&avatar_picker, window, app)
-                    {
-                        let _ = esc_shell.update(app, |view, cx| view.dismiss_modal(window, cx));
+                    } else {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        let backup_handled =
+                            close_backup_prompt_if_open(&key_backup_prompt, window, app);
+                        #[cfg(target_arch = "wasm32")]
+                        let backup_handled = false;
+                        if !backup_handled
+                            && !template_picker::close_if_open(&key_tpl_menu, app)
+                            && !language::close_if_open(&key_lang_menu, app)
+                            && !editor_page::close_date_format_if_open(&key_date_menu, app)
+                            && !workspace_profile::close_avatar_picker(&avatar_picker, window, app)
+                        {
+                            let _ =
+                                esc_shell.update(app, |view, cx| view.dismiss_modal(window, cx));
+                        }
                     }
                     window.prevent_default();
                     app.stop_propagation();
@@ -304,6 +366,7 @@ impl RenderOnce for SettingsModal {
                 .child(nav)
                 .child(pane)
                 .children(delete_overlay)
+                .children(backup_overlay)
                 .children(revoke_overlay)
                 .children(account_overlay)
                 .child(
@@ -1228,7 +1291,14 @@ mod tests {
 
             app.click(Page::Preference.id());
             app.shell(|view, window, cx| {
-                if let Some(first_doc) = view.state.store.workspace_doc_ids().into_iter().next() {
+                let active_ws = view.state.store.active_workspace().id.clone();
+                if let Some(first_doc) = view
+                    .state
+                    .store
+                    .workspace_doc_ids_for(&active_ws)
+                    .into_iter()
+                    .next()
+                {
                     view.state.store.set_doc_is_template(&first_doc, true);
                     view.state
                         .navigate_active_pane(DesktopRoute::Doc(first_doc));

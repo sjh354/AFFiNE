@@ -285,6 +285,7 @@ impl DesktopDocStore {
             derived: crate::doc_store::DerivedCache::default(),
             writer: None,
             frozen_workspace_id: None,
+            archive_port: None,
             #[cfg(not(target_family = "wasm"))]
             sqlite_backing: None,
         }

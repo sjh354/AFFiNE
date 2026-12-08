@@ -1,5 +1,7 @@
 //! Localized UI copy for the desktop settings modal.
 
+#[cfg(not(target_arch = "wasm32"))]
+mod backup;
 mod billing;
 mod cjk;
 mod cloud;
@@ -7,6 +9,8 @@ mod european;
 mod rows;
 mod storage;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use backup::{BackupStrings, backup_strings};
 pub(super) use billing::{BillingStrings, billing_strings};
 pub(super) use cloud::CloudStrings;
 pub(super) use rows::RowStrings;
@@ -408,6 +412,7 @@ mod tests {
     fn settings_copy_has_no_html_entities() {
         let sources = [
             ("mod.rs", include_str!("mod.rs")),
+            ("backup.rs", include_str!("backup.rs")),
             ("cjk.rs", include_str!("cjk.rs")),
             ("european.rs", include_str!("european.rs")),
             ("cloud/mod.rs", include_str!("cloud/mod.rs")),

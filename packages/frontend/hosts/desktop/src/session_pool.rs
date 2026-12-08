@@ -21,6 +21,7 @@ use affine_client::{ClientResult, search::BlockSearchHit};
 use affine_desktop::{
     DesktopShellView, DesktopWorkspace, LOCAL_REGISTRY_WORKSPACE_ID, LocalDocStore,
     LocalWorkspaces, StoredDocs, WorkspaceKind, cloud::DesktopInstanceLock,
+    doc_store::WorkspaceArchivePort,
 };
 use anyhow::{Context as _, Result};
 use futures::channel::oneshot;
@@ -28,6 +29,7 @@ use serde_json::Value;
 use ui::{App, WeakEntity};
 
 use crate::{
+    backup_archive::DesktopWorkspaceArchive,
     cloud::NativeCloud,
     compat_electron_storage::{IMPORTED_NAME, Import},
     deep_link::WorkspaceTarget,
@@ -55,6 +57,9 @@ pub struct WorkspaceSessionPool {
     deleted_docs: RefCell<BTreeMap<String, BTreeSet<String>>>,
     next_window: Cell<u64>,
     wake: RefCell<Option<Box<dyn Fn()>>>,
+    pending_archive_attach: Cell<bool>,
+    pub(crate) in_flight_archives: RefCell<BTreeSet<String>>,
+    pub(crate) archive_revision: Cell<u64>,
     cloud: RefCell<Option<Rc<NativeCloud>>>,
     /// Block search of the local workspaces. The cloud has its own for the account replicas.
     pub(crate) search: BlockSearchService,
@@ -67,6 +72,7 @@ struct PoolWindow {
     workspaces: Rc<LocalWorkspaces>,
     pending_link: Rc<RefCell<Option<WorkspaceTarget>>>,
     store: Rc<WindowStore>,
+    archive_attached: Cell<bool>,
 }
 
 /// A committed change for the other windows.
@@ -112,13 +118,17 @@ impl WorkspaceSessionPool {
                 deleted_docs: RefCell::default(),
                 next_window: Cell::new(1),
                 wake: RefCell::default(),
+                pending_archive_attach: Cell::default(),
+                in_flight_archives: RefCell::default(),
+                archive_revision: Cell::new(0),
                 cloud: RefCell::default(),
                 search,
             }
         }))
     }
 
-    pub(crate) fn publish_import(&self, import: Import, cx: &mut App) -> Result<()> {
+    pub(crate) fn publish_import(self: &Rc<Self>, import: Import, cx: &mut App) -> Result<()> {
+        self.attach_archive_ports(cx);
         if !import.publish(&self.store)? {
             return Ok(());
         }
@@ -212,6 +222,65 @@ impl WorkspaceSessionPool {
         (id, Rc::new(store))
     }
 
+    /// Host archive port backed by `<data_dir>/deleted-workspaces` and this session pool.
+    pub fn archive_port(self: &Rc<Self>) -> Rc<dyn WorkspaceArchivePort> {
+        DesktopWorkspaceArchive::new(Rc::downgrade(self))
+    }
+
+    pub(crate) fn attach_archive_ports(self: &Rc<Self>, cx: &mut App) {
+        if !self.pending_archive_attach.replace(false) {
+            return;
+        }
+        let windows = self.windows.borrow().clone();
+        for window in windows {
+            if window.archive_attached.get() {
+                continue;
+            }
+            let port = self.archive_port();
+            let attached = window
+                .shell
+                .update(cx, |shell, cx| {
+                    shell.state.store.set_archive_port(port);
+                    cx.notify();
+                })
+                .is_ok();
+            if attached {
+                window.archive_attached.set(true);
+            } else {
+                self.pending_archive_attach.set(true);
+            }
+        }
+    }
+
+    /// Flush local window sessions and SQLite storage without saving cloud replicas.
+    pub(crate) fn flush_local_workspaces(&self) -> Result<()> {
+        for workspaces in self.all_workspaces() {
+            workspaces.save();
+        }
+        self.store.flush()
+    }
+
+    pub(crate) fn notify_registry_changed(&self) {
+        self.publish(None, LOCAL_REGISTRY_WORKSPACE_ID, Change::Registry);
+    }
+
+    pub(crate) fn bump_archive_revision(&self) {
+        self.archive_revision
+            .set(self.archive_revision.get().wrapping_add(1));
+    }
+
+    pub(crate) fn remember_registry_baseline(&self, id: &str, name: &str) {
+        let entry = self
+            .store
+            .registry(true)
+            .ok()
+            .and_then(|entries| entries.into_iter().find(|item| item["id"] == id))
+            .unwrap_or_else(|| serde_json::json!({ "id": id, "name": name, "cloud": false }));
+        for window in &*self.windows.borrow() {
+            window.store.remember_registry_entry(entry.clone());
+        }
+    }
+
     pub(crate) fn add_window(
         &self,
         id: u64,
@@ -226,7 +295,12 @@ impl WorkspaceSessionPool {
             workspaces,
             pending_link: Rc::new(RefCell::new(pending_link)),
             store,
+            archive_attached: Cell::new(false),
         });
+        self.pending_archive_attach.set(true);
+        if let Some(wake) = &*self.wake.borrow() {
+            wake();
+        }
     }
 
     /// Write the changes of every window and move them into the database files, the edits of
@@ -374,7 +448,8 @@ impl WorkspaceSessionPool {
     }
 
     /// Refresh the registry and active workspaces after a committed change.
-    pub fn deliver(&self, cx: &mut App) {
+    pub fn deliver(self: &Rc<Self>, cx: &mut App) {
+        self.attach_archive_ports(cx);
         self.drain_outbox();
         if !self.delivery_pending.replace(false) {
             return;
@@ -396,6 +471,7 @@ impl WorkspaceSessionPool {
                         .dirty
                         .borrow_mut()
                         .retain(|id, _| !self.store.is_deleted(id));
+                    cx.notify();
                 }
                 shell.refresh_stored_workspace(cx);
             });
@@ -428,13 +504,14 @@ impl WorkspaceSessionPool {
             if !docs.contains_key(id) {
                 continue;
             }
+            let blobs = self.store.load_blobs(id);
             let workspace = DesktopWorkspace {
                 id: id.into(),
                 name: name.into(),
                 kind: WorkspaceKind::Local,
             };
             if let Err(error) =
-                shell.append_local_workspace(workspace, docs, &BTreeMap::new(), (self.clock)(), cx)
+                shell.append_local_workspace(workspace, docs, &blobs, (self.clock)(), cx)
             {
                 eprintln!("AFFiNE could not show workspace `{id}`: {error:#}");
             }

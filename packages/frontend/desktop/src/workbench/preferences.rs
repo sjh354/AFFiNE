@@ -337,52 +337,103 @@ impl DesktopShellView {
         true
     }
 
-    pub(crate) fn delete_active_workspace(&mut self, cx: &mut ui::Context<Self>) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn start_async_local_workspace_delete(
+        &mut self,
+        cx: &mut ui::Context<Self>,
+    ) -> Option<
+        Result<
+            (
+                String,
+                crate::doc_store::WorkspaceArchiveSnapshot,
+                std::rc::Rc<dyn crate::doc_store::WorkspaceArchivePort>,
+            ),
+            (),
+        >,
+    > {
         if self.state.store.is_readonly_sqlite() {
-            return false;
+            return None;
         }
         self.sync_editors(cx);
-        let doc_ids = self.state.store.workspace_doc_ids();
-        let was_last = self.state.store.workspaces.len() <= 1;
-        #[cfg(not(target_family = "wasm"))]
-        if self.disconnect_workspace().is_err() {
+        let port = self.state.store.archive_port()?;
+        match self.state.store.prepare_local_workspace_archive() {
+            Ok(Some((ws_id, snapshot))) => Some(Ok((ws_id, snapshot, port))),
+            Ok(None) => None,
+            Err(_) => Some(Err(())),
+        }
+    }
+
+    pub(crate) fn delete_active_workspace(&mut self, cx: &mut ui::Context<Self>) -> bool {
+        let active_id = self.state.store.active_workspace().id.clone();
+        self.finish_delete_workspace_by_id(&active_id, cx)
+    }
+
+    pub fn finish_delete_workspace_by_id(
+        &mut self,
+        workspace_id: &str,
+        cx: &mut ui::Context<Self>,
+    ) -> bool {
+        if !self
+            .state
+            .store
+            .workspaces
+            .iter()
+            .any(|ws| ws.id == workspace_id)
+        {
             return false;
         }
-        let Some(deleted_id) = self.state.store.delete_active_workspace() else {
+        let is_active = self.state.store.active_workspace().id == workspace_id;
+        if is_active && self.state.store.is_readonly_sqlite() {
+            return false;
+        }
+        if is_active {
+            self.sync_editors(cx);
+        }
+        let doc_ids = self.state.store.workspace_doc_ids_for(workspace_id);
+        let was_last = is_active && self.state.store.workspaces.len() <= 1;
+        if is_active {
+            #[cfg(not(target_family = "wasm"))]
+            if self.disconnect_workspace().is_err() {
+                return false;
+            }
+        }
+        let Some(deleted_id) = self.state.store.commit_delete_workspace_by_id(workspace_id) else {
             return false;
         };
         self.state.parked_layouts.remove(&deleted_id);
         self.editor_host.clear_workspace_blobs(&deleted_id);
-        let next_ws = self.state.store.active_workspace().id.clone();
-        if was_last {
-            self.state.parked_layouts.clear();
-            self.state.split = SplitLayout::single(
-                self.state.current_scope(),
-                DesktopRoute::AllDocs,
-                DocViewMode::Page,
-            );
-        } else {
-            let next_layout = self
-                .state
-                .parked_layouts
-                .remove(&next_ws)
-                .unwrap_or_else(|| {
-                    let route = self
-                        .state
-                        .store
-                        .visible_docs()
-                        .first()
-                        .map_or(DesktopRoute::AllDocs, |doc| {
-                            DesktopRoute::Doc(doc.id.clone())
-                        });
-                    SplitLayout::single(self.state.current_scope(), route, DocViewMode::Page)
-                });
-            self.state.split = next_layout;
+        if is_active {
+            let next_ws = self.state.store.active_workspace().id.clone();
+            if was_last {
+                self.state.parked_layouts.clear();
+                self.state.split = SplitLayout::single(
+                    self.state.current_scope(),
+                    DesktopRoute::AllDocs,
+                    DocViewMode::Page,
+                );
+            } else {
+                let next_layout = self
+                    .state
+                    .parked_layouts
+                    .remove(&next_ws)
+                    .unwrap_or_else(|| {
+                        let route = self
+                            .state
+                            .store
+                            .visible_docs()
+                            .first()
+                            .map_or(DesktopRoute::AllDocs, |doc| {
+                                DesktopRoute::Doc(doc.id.clone())
+                            });
+                        SplitLayout::single(self.state.current_scope(), route, DocViewMode::Page)
+                    });
+                self.state.split = next_layout;
+            }
+            self.state.peek_view.close();
+            self.state.sidebar.scroll_y = 0.0;
+            self.state.sidebar.expanded_groups.clear();
+            self.state.reconcile_doc_routes();
         }
-        self.state.peek_view.close();
-        self.state.sidebar.scroll_y = 0.0;
-        self.state.sidebar.expanded_groups.clear();
-        self.state.reconcile_doc_routes();
         if let Some(local) = &mut self.local {
             local.workspaces.sessions.borrow_mut().remove(&deleted_id);
             for doc_id in &doc_ids {
@@ -395,13 +446,14 @@ impl DesktopShellView {
                 && let Ok(client_id) = try_random_client_id()
                 && let Ok(root_bytes) = self.state.store.directory.db().root().encode_update_v1()
                 && let Ok(mut db) = WorkspaceDb::from_root_update_v1(
-                    &next_ws,
+                    &self.state.store.active_workspace().id,
                     "local-user",
                     client_id,
                     &root_bytes,
                     &[],
                 )
             {
+                let next_ws = self.state.store.active_workspace().id.clone();
                 let _ = db.drain_pending_updates();
                 let host_kind = if self.state.web_chrome {
                     HostKind::Web
@@ -424,9 +476,13 @@ impl DesktopShellView {
                     );
                 }
             }
-            local.bound = None;
+            if is_active {
+                local.bound = None;
+            }
             self.save_local_workspaces();
-            self.sync_explorer_prefs(cx);
+            if is_active {
+                self.sync_explorer_prefs(cx);
+            }
         }
         cx.notify();
         true

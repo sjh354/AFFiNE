@@ -2,18 +2,33 @@
 
 use std::rc::Rc;
 
+#[cfg(not(target_arch = "wasm32"))]
+use ui::{AnyElement, Entity, FocusHandle, Hsla, Stateful, StatefulInteractiveElement as _};
 use ui::{
     App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
     Window, div, px,
 };
 use ui_tokens::icons;
+#[cfg(not(target_arch = "wasm32"))]
+use ui_tokens::{Rgba, ThemeMode};
 
 use super::{
     MODAL_ID, SettingsModal,
     controls::{FocusStops, control_row, control_section, description_text, picker, section},
     i18n::{BillingStrings, SettingsStrings, billing_strings, strings_for},
 };
+#[cfg(not(target_arch = "wasm32"))]
+use super::{
+    backup_page::{BackupDeletePrompt, BackupPanelState, confirm_permanent_delete, display_name},
+    i18n::{BackupStrings, backup_strings, confirmation_labels},
+};
 use crate::{DesktopPalette, state::ThemePreference};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::{
+    confirm_modal::{ConfirmAction, ConfirmKey, confirm_key, float_confirm},
+    rgba_to_hsla, theme_color, theme_shadow, theme_tokens_for,
+    workbench::DesktopShellView,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Page {
@@ -22,6 +37,8 @@ pub(super) enum Page {
     Account,
     Editor,
     Shortcuts,
+    #[cfg(not(target_arch = "wasm32"))]
+    Backup,
     Notifications,
     Preference,
     Properties,
@@ -78,6 +95,8 @@ impl Page {
             Self::Appearance => ("Appearance", "desktop.settings.appearance"),
             Self::Editor => ("Editor", "desktop.settings.editor"),
             Self::Shortcuts => ("Shortcuts", "desktop.settings.shortcuts"),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Backup => ("Backup", "desktop.settings.backup"),
             Self::Notifications => ("Notifications", "desktop.settings.notifications"),
             Self::Preference => ("Preference", "desktop.settings.preference"),
             Self::Properties => ("Properties", "desktop.settings.properties"),
@@ -94,12 +113,19 @@ impl Page {
         self.labels().1
     }
 
-    pub(super) fn nav_label(self, t: &SettingsStrings, b: &BillingStrings) -> &'static str {
+    pub(super) fn nav_label(
+        self,
+        t: &SettingsStrings,
+        b: &BillingStrings,
+        #[cfg(not(target_arch = "wasm32"))] bk: &BackupStrings,
+    ) -> &'static str {
         match self {
             Self::Account => t.account[0],
             Self::Appearance => t.nav_appearance,
             Self::Editor => t.nav_editor,
             Self::Shortcuts => t.nav_shortcuts,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Backup => bk.nav_backup,
             Self::Notifications => t.cloud.nav_notifications,
             Self::Preference => t.nav_preference,
             Self::Properties => t.nav_properties,
@@ -122,6 +148,8 @@ impl Page {
             Self::Appearance => &icons::APPEARANCE,
             Self::Editor => &icons::PEN,
             Self::Shortcuts => &icons::KEYBOARD,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Backup => &icons::FOLDER,
             Self::Notifications => &icons::NOTIFICATION,
             Self::Preference => &icons::SETTINGS,
             Self::Properties => &icons::PROPERTY,
@@ -165,6 +193,15 @@ impl SettingsModal {
                 t.shortcuts_desc,
                 super::shortcuts_page::shortcuts(app.platform_info().is_mac(), t, palette),
             ),
+            #[cfg(not(target_arch = "wasm32"))]
+            Page::Backup => {
+                let bk = backup_strings(&self.shell.read(app).state().display_language);
+                (
+                    bk.title,
+                    bk.subtitle,
+                    self.backup_sections(stops, window, app),
+                )
+            }
             Page::Notifications => (
                 t.cloud.nav_notifications,
                 t.cloud.notifications_desc,
@@ -173,7 +210,7 @@ impl SettingsModal {
             Page::Preference => (
                 t.preference_title,
                 t.preference_desc,
-                self.workspace_preference_sections(stacked, stops, window, app),
+                self.preference_sections(stacked, stops, window, app),
             ),
             Page::Properties => (
                 t.properties_title,
@@ -231,6 +268,43 @@ impl SettingsModal {
             .gap(px(24.0))
             .child(header)
             .children(sections)
+    }
+
+    fn preference_sections(
+        &self,
+        stacked: bool,
+        stops: &mut FocusStops,
+        window: &mut Window,
+        app: &mut App,
+    ) -> Vec<Div> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut sections = self.workspace_preference_sections(stacked, stops, window, app);
+            if let Some(reason) = self.shell.read(app).state().store.last_archive_error() {
+                let b = backup_strings(&self.shell.read(app).state().display_language);
+                let msg = b.archive_failed.replace("{reason}", &reason);
+                let banner = section(
+                    None,
+                    [div()
+                        .snapshot(
+                            ui::snap_id!("desktop.settings.preference.archive_error"),
+                            Some(MODAL_ID),
+                        )
+                        .snapshot_text(msg.clone())
+                        .text_size(px(12.0))
+                        .line_height(px(18.0))
+                        .text_color(self.palette.danger)
+                        .child(msg)],
+                    self.palette,
+                );
+                sections.push(banner);
+            }
+            sections
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.workspace_preference_sections(stacked, stops, window, app)
+        }
     }
 
     fn storage_description(&self, t: &SettingsStrings, app: &App) -> &'static str {
@@ -343,4 +417,366 @@ pub(super) fn setting_row(
                 .text_color(palette.text_secondary)
                 .child(desc.into()),
         )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const BACKUP_DIALOG_ID: &str = "desktop.settings.backup.delete_confirm";
+#[cfg(not(target_arch = "wasm32"))]
+const BACKUP_FOOTER_ID: &str = "desktop.settings.backup.delete_confirm.footer";
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct ConfirmCardIds {
+    pub dialog: &'static str,
+    pub footer: &'static str,
+    pub close: &'static str,
+    pub close_icon: ui::SnapshotId,
+    pub title: ui::SnapshotId,
+    pub description: ui::SnapshotId,
+    pub cancel: &'static str,
+    pub confirm: &'static str,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct ConfirmCardSpec<'a> {
+    pub ids: ConfirmCardIds,
+    pub title: &'a str,
+    pub description: String,
+    pub cancel_label: &'static str,
+    pub confirm_label: &'static str,
+    pub close_label: &'static str,
+    pub writable: bool,
+    pub buttons: &'a crate::confirm_modal::ConfirmFocus,
+    pub dismiss: ConfirmAction,
+    pub accept: ConfirmAction,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn confirm_action_button(
+    id: &'static str,
+    footer_id: &'static str,
+    label: &'static str,
+    colors: (Hsla, Hsla, DesktopPalette),
+    handle: &FocusHandle,
+    enabled: bool,
+    window: &Window,
+    action: ConfirmAction,
+) -> Stateful<Div> {
+    let (fill, text, palette) = colors;
+    let focused = enabled && handle.is_focused(window);
+    let mut btn = div()
+        .id(id)
+        .snapshot(ui::snap_id!("{id}"), Some(footer_id))
+        .snapshot_text(label)
+        .snapshot_focused(focused)
+        .flex()
+        .flex_shrink(0.0)
+        .items_center()
+        .justify_center()
+        .h(px(28.0))
+        .px(px(12.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(if focused {
+            palette.accent
+        } else {
+            palette.border
+        })
+        .bg(fill)
+        .text_color(text)
+        .text_size(px(12.0))
+        .line_height(px(20.0))
+        .font_weight(FontWeight::MEDIUM)
+        .child(label);
+    if enabled {
+        btn = btn
+            .track_focus(handle)
+            .tab_index(0)
+            .cursor_pointer()
+            .hover(move |s| s.bg(fill.blend(palette.hover_overlay)))
+            .on_click(move |_, w, a| {
+                a.stop_propagation();
+                action(w, a);
+            });
+    } else {
+        btn = btn.opacity(0.5);
+    }
+    btn
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn render_confirm_card(
+    spec: ConfirmCardSpec<'_>,
+    palette: DesktopPalette,
+    mode: ThemeMode,
+    window: &Window,
+) -> Stateful<Div> {
+    let tokens = theme_tokens_for(mode);
+    let panel_bg = rgba_to_hsla(tokens.background_overlay_panel);
+    let secondary = theme_color(
+        tokens,
+        "--affine-v2-button-secondary",
+        Rgba::new(255, 255, 255, 255),
+    );
+    let danger_fill = theme_color(
+        tokens,
+        "--affine-v2-button-error",
+        Rgba::new(237, 63, 63, 255),
+    );
+    let ids = spec.ids;
+    let mut close_btn = div()
+        .id(ids.close)
+        .snapshot(ui::snap_id!("{}", ids.close), Some(ids.dialog))
+        .snapshot_text(spec.close_label)
+        .snapshot_focused(spec.writable && spec.buttons.close.is_focused(window))
+        .absolute()
+        .top(px(22.0))
+        .right(px(20.0))
+        .size(px(24.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.0));
+    if spec.writable {
+        let close_dismiss = spec.dismiss.clone();
+        close_btn = close_btn
+            .track_focus(&spec.buttons.close)
+            .tab_index(0)
+            .cursor_pointer()
+            .hover(move |s| s.bg(panel_bg.blend(palette.hover_overlay)))
+            .on_click(move |_, w, a| {
+                a.stop_propagation();
+                close_dismiss(w, a);
+            });
+    } else {
+        close_btn = close_btn.opacity(0.5);
+    }
+    let close_btn = close_btn.child(
+        ui::svg()
+            .snapshot(ids.close_icon, Some(ids.close))
+            .data(icons::CLOSE.svg.as_bytes())
+            .size(px(20.0))
+            .text_color(palette.text_secondary),
+    );
+    let mut footer = div()
+        .snapshot(ui::snap_id!("{}", ids.footer), Some(ids.dialog))
+        .flex()
+        .flex_wrap()
+        .flex_shrink(0.0)
+        .pt(px(32.0))
+        .gap(px(20.0))
+        .child(confirm_action_button(
+            ids.cancel,
+            ids.footer,
+            spec.cancel_label,
+            (panel_bg.blend(secondary), palette.text_primary, palette),
+            &spec.buttons.cancel,
+            spec.writable,
+            window,
+            spec.dismiss,
+        ))
+        .child(confirm_action_button(
+            ids.confirm,
+            ids.footer,
+            spec.confirm_label,
+            (danger_fill, ui::white(), palette),
+            &spec.buttons.confirm,
+            spec.writable,
+            window,
+            spec.accept,
+        ));
+    footer.style().justify_content = Some(ui::JustifyContent::FlexEnd);
+    let viewport = window.viewport_size();
+    let max_h = (f32::from(viewport.height) - 32.0).max(0.0);
+    let title_owned = spec.title.to_owned();
+    let mut card = div()
+        .id(ids.dialog)
+        .snapshot(ui::snap_id!("{}", ids.dialog), Some("desktop.shell.root"))
+        .snapshot_text(title_owned.clone())
+        .relative()
+        .w(px((f32::from(viewport.width) - 20.0).clamp(0.0, 480.0)))
+        .min_h(px(194.0_f32.min(max_h)))
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .px(px(24.0))
+        .py(px(20.0))
+        .rounded(px(12.0))
+        .bg(panel_bg)
+        .shadow(theme_shadow(mode, "--affine-popover-shadow"))
+        .text_color(palette.text_primary)
+        .occlude()
+        .child(close_btn)
+        .child(
+            div()
+                .snapshot(ids.title, Some(ids.dialog))
+                .snapshot_text(title_owned.clone())
+                .mr(px(24.0))
+                .mb(px(12.0))
+                .text_size(px(18.0))
+                .line_height(px(26.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title_owned),
+        )
+        .child(
+            div()
+                .snapshot(ids.description, Some(ids.dialog))
+                .snapshot_text(spec.description.clone())
+                .text_size(px(14.0))
+                .line_height(px(22.0))
+                .child(spec.description),
+        )
+        .child(footer);
+    card.style().max_size.height = Some(px(max_h).into());
+    card
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_locked_workspace_delete_card(
+    title: &str,
+    description: String,
+    cancel_label: &'static str,
+    lang: &str,
+    buttons: &crate::confirm_modal::ConfirmFocus,
+    dismiss: ConfirmAction,
+    accept: ConfirmAction,
+    palette: DesktopPalette,
+    mode: ThemeMode,
+    window: &Window,
+) -> Stateful<Div> {
+    let (_, close_label) = confirmation_labels(lang);
+    let b = backup_strings(lang);
+    render_confirm_card(
+        ConfirmCardSpec {
+            ids: ConfirmCardIds {
+                dialog: "desktop.settings.delete_workspace_confirm",
+                footer: "desktop.settings.delete_workspace_confirm.footer",
+                close: "desktop.settings.delete_workspace_confirm.close",
+                close_icon: ui::snap_id!("desktop.settings.delete_workspace_confirm.close.icon"),
+                title: ui::snap_id!("desktop.settings.delete_workspace_confirm.title"),
+                description: ui::snap_id!("desktop.settings.delete_workspace_confirm.description"),
+                cancel: "desktop.settings.delete_workspace_confirm.cancel",
+                confirm: "desktop.settings.delete_workspace_confirm.confirm",
+            },
+            title,
+            description,
+            cancel_label,
+            confirm_label: b.deleting,
+            close_label,
+            writable: false,
+            buttons,
+            dismiss,
+            accept,
+        },
+        palette,
+        mode,
+        window,
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn render_backup_delete_confirm_overlay(
+    prompt: &Entity<BackupDeletePrompt>,
+    state: &Entity<BackupPanelState>,
+    shell: &Entity<DesktopShellView>,
+    palette: DesktopPalette,
+    mode: ThemeMode,
+    window: &mut Window,
+    app: &mut App,
+) -> Option<AnyElement> {
+    let lang = shell.read(app).state().display_language.clone();
+    let b = backup_strings(&lang);
+    let (cancel_label, close_label) = confirmation_labels(&lang);
+    let (writable, initial, target_name, deleting) = {
+        let modal = prompt.read(app);
+        if !modal.open {
+            return None;
+        }
+        let target = modal.target.as_ref()?;
+        let writable = !modal.deleting;
+        let initial = modal
+            .needs_focus
+            .take()
+            .then(|| modal.buttons.initial(writable).clone());
+        (writable, initial, display_name(target, b), modal.deleting)
+    };
+    if let Some(handle) = initial {
+        window.focus(&handle, app);
+    }
+    let modal = prompt.read(app);
+    let (p1, p2, s2, sh2) = (
+        prompt.downgrade(),
+        prompt.downgrade(),
+        state.downgrade(),
+        shell.downgrade(),
+    );
+    let dismiss: ConfirmAction = Rc::new(move |w, a| {
+        if let Some(p) = p1.upgrade() {
+            BackupDeletePrompt::close(&p, w, a);
+        }
+    });
+    let accept: ConfirmAction = Rc::new(move |w, a| {
+        if let (Some(p), Some(s), Some(sh)) = (p2.upgrade(), s2.upgrade(), sh2.upgrade()) {
+            confirm_permanent_delete(&p, &s, &sh, w, a);
+        }
+    });
+    let card = render_confirm_card(
+        ConfirmCardSpec {
+            ids: ConfirmCardIds {
+                dialog: BACKUP_DIALOG_ID,
+                footer: BACKUP_FOOTER_ID,
+                close: "desktop.settings.backup.delete_confirm.close",
+                close_icon: ui::snap_id!("desktop.settings.backup.delete_confirm.close.icon"),
+                title: ui::snap_id!("{BACKUP_DIALOG_ID}.title"),
+                description: ui::snap_id!("{BACKUP_DIALOG_ID}.description"),
+                cancel: "desktop.settings.backup.delete_confirm.cancel",
+                confirm: "desktop.settings.backup.delete_confirm.confirm",
+            },
+            title: b.delete_title,
+            description: b.delete_warning.replace("{name}", &target_name),
+            cancel_label,
+            confirm_label: if deleting { b.deleting } else { b.confirm },
+            close_label,
+            writable,
+            buttons: &modal.buttons,
+            dismiss: dismiss.clone(),
+            accept,
+        },
+        palette,
+        mode,
+        window,
+    );
+    let viewport = window.viewport_size();
+    let (kp, ks, ksh) = (prompt.downgrade(), state.downgrade(), shell.downgrade());
+    let layer = div()
+        .id("desktop.settings.backup.delete_confirm.layer")
+        .track_focus(&modal.focus)
+        .capture_key_down(move |event, w, a| {
+            let Some(prompt) = kp.upgrade() else {
+                return;
+            };
+            let deleting = prompt.read(a).deleting;
+            let key = (!deleting)
+                .then(|| confirm_key(&prompt.read(a).buttons.clone(), true, event, w, a))
+                .flatten();
+            match key {
+                Some(ConfirmKey::Dismiss) => BackupDeletePrompt::close(&prompt, w, a),
+                Some(ConfirmKey::Confirm) => {
+                    if let (Some(state), Some(shell)) = (ks.upgrade(), ksh.upgrade()) {
+                        confirm_permanent_delete(&prompt, &state, &shell, w, a);
+                    }
+                }
+                None if !deleting && event.keystroke.key != "tab" => return,
+                None => {}
+            }
+            w.prevent_default();
+            a.stop_propagation();
+        });
+    Some(float_confirm(
+        layer,
+        "desktop.settings.backup.delete_confirm.backdrop",
+        card,
+        (palette, viewport),
+        &dismiss,
+    ))
 }

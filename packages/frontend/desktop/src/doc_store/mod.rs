@@ -5,7 +5,7 @@
 //! synchronize incrementally via Yjs V1 state-vector diffs (`encode_diff_v1`) through
 //! `DesktopEditorHost::sync_all`.
 
-use std::{cell::RefCell, collections::BTreeMap};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 use affine_client::{
     FolderForestCache, LinkGraph, WeightedSearchEngine,
@@ -22,6 +22,10 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use backup::BlobCheckBlocked;
 pub use backup::WorkspaceBackup;
+pub use backup_archive::{
+    ArchiveFuture, ArchivedWorkspace, RestoredWorkspace, WorkspaceArchivePort,
+    WorkspaceArchiveSnapshot,
+};
 use blocksuite_playground_doc::{
     read::PageSnapshot, session::PageDocSession, try_random_client_id,
 };
@@ -238,6 +242,7 @@ pub struct DesktopDocStore {
     pub(crate) derived: DerivedCache,
     pub(crate) writer: Option<SessionWriter>,
     pub(crate) frozen_workspace_id: Option<String>,
+    pub(crate) archive_port: Option<Rc<dyn WorkspaceArchivePort>>,
     #[cfg(not(target_family = "wasm"))]
     pub sqlite_backing: Option<crate::sqlite_loader::SqliteLazyBacking>,
 }
@@ -269,6 +274,7 @@ impl DesktopDocStore {
         std::mem::swap(&mut self.link_graph, &mut incoming.link_graph);
         self.workspace_buckets.insert(old_idx, incoming);
         self.active_workspace_idx = index;
+        self.clear_last_archive_error();
         self.folders_changed();
         self.sync_active_workspace_name_from_root();
     }
@@ -316,30 +322,85 @@ impl DesktopDocStore {
         });
     }
 
-    pub(crate) fn workspace_doc_ids(&self) -> Vec<String> {
-        let ws = self.active_workspace();
-        let user_id = self.directory.db().user_id();
+    pub(crate) fn workspace_doc_ids_for(&self, workspace_id: &str) -> Vec<String> {
+        let Some(idx) = self
+            .workspaces
+            .iter()
+            .position(|workspace| workspace.id == workspace_id)
+        else {
+            return Vec::new();
+        };
+        let (user_id, doc_keys): (&str, Vec<String>) = if idx == self.active_workspace_idx {
+            (
+                self.directory.db().user_id(),
+                self.docs.keys().cloned().collect(),
+            )
+        } else if let Some(bucket) = self.workspace_buckets.get(&idx) {
+            (
+                bucket.directory.db().user_id(),
+                bucket.docs.keys().cloned().collect(),
+            )
+        } else {
+            (affine_store::LOCAL_USER_ID, Vec::new())
+        };
         let mut ids = Vec::with_capacity(
-            1 + WORKSPACE_DB_TABLE_NAMES.len() + USERDATA_TABLE_NAMES.len() + self.docs.len(),
+            1 + WORKSPACE_DB_TABLE_NAMES.len() + USERDATA_TABLE_NAMES.len() + doc_keys.len(),
         );
-        ids.push(ws.id.clone());
+        ids.push(workspace_id.to_owned());
         ids.extend(WORKSPACE_DB_TABLE_NAMES.iter().map(|t| t.local_doc_id()));
         ids.extend(USERDATA_TABLE_NAMES.iter().map(|t| t.local_doc_id(user_id)));
-        ids.extend(self.docs.keys().cloned());
+        ids.extend(doc_keys);
         ids
     }
 
-    /// Remove the active non-readonly workspace and switch to a remaining one, or rebuild a clean
-    /// default local workspace when removing the last workspace.
-    pub fn delete_active_workspace(&mut self) -> Option<String> {
-        if self.is_readonly_sqlite() || self.workspaces.is_empty() {
+    /// Attach a [`WorkspaceArchivePort`] for archiving local workspaces before deletion.
+    pub fn set_archive_port(&mut self, port: Rc<dyn WorkspaceArchivePort>) {
+        self.archive_port = Some(port);
+    }
+
+    /// Detach any [`WorkspaceArchivePort`] bound to this store.
+    pub fn clear_archive_port(&mut self) {
+        self.archive_port = None;
+    }
+
+    /// Return the [`WorkspaceArchivePort`] bound to this store, if any.
+    pub fn archive_port(&self) -> Option<Rc<dyn WorkspaceArchivePort>> {
+        self.archive_port.clone()
+    }
+
+    /// Return the most recent workspace archive error recorded on the port, if any.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn last_archive_error(&self) -> Option<String> {
+        self.archive_port
+            .as_ref()
+            .and_then(|port| port.last_archive_error())
+    }
+
+    /// Clear any recorded workspace archive error on the port.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn clear_last_archive_error(&self) {
+        if let Some(port) = &self.archive_port {
+            port.set_last_archive_error(None);
+        }
+    }
+
+    /// Remove the workspace identified by `workspace_id` cleanly. When it is active and the only
+    /// remaining workspace, rebuild a clean default local workspace instead.
+    pub fn commit_delete_workspace_by_id(&mut self, workspace_id: &str) -> Option<String> {
+        let deleted_idx = self
+            .workspaces
+            .iter()
+            .position(|ws| ws.id == workspace_id)?;
+        let is_active = deleted_idx == self.active_workspace_idx;
+        if is_active && self.is_readonly_sqlite() {
             return None;
         }
-        let deleted_idx = self.active_workspace_idx;
         let deleted_id = self.workspaces[deleted_idx].id.clone();
         if self.workspaces.len() > 1 {
-            let next_idx = if deleted_idx == 0 { 1 } else { 0 };
-            self.switch_workspace(next_idx);
+            if is_active {
+                let next_idx = if deleted_idx == 0 { 1 } else { 0 };
+                self.switch_workspace(next_idx);
+            }
             self.workspace_buckets.remove(&deleted_idx);
             let old_buckets = std::mem::take(&mut self.workspace_buckets);
             for (idx, bucket) in old_buckets {
@@ -395,6 +456,16 @@ impl DesktopDocStore {
             self.touch_meta();
         }
         Some(deleted_id)
+    }
+
+    /// Remove the active non-readonly workspace and switch to a remaining one, or rebuild a clean
+    /// default local workspace when removing the last workspace.
+    pub fn delete_active_workspace(&mut self) -> Option<String> {
+        if self.is_readonly_sqlite() || self.workspaces.is_empty() {
+            return None;
+        }
+        let deleted_id = self.workspaces[self.active_workspace_idx].id.clone();
+        self.commit_delete_workspace_by_id(&deleted_id)
     }
 
     pub fn page_titles(&self) -> BTreeMap<String, String> {
@@ -643,6 +714,7 @@ impl DesktopDocStore {
 }
 
 mod backup;
+mod backup_archive;
 mod comments;
 mod database_backlinks;
 mod explorer_icon;
