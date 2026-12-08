@@ -1,5 +1,9 @@
 //! The `LocalDocStore` of the shell over the SQLite workspace databases.
 
+use std::collections::BTreeSet;
+
+use affine_desktop::DesktopDocStore;
+
 use super::*;
 
 impl LocalDocStore for SqliteLocalStore {
@@ -33,7 +37,10 @@ impl LocalDocStore for SqliteLocalStore {
     }
 
     fn load_blobs(&self, workspace_id: &str) -> StoredBlobs {
-        if !self.allows(workspace_id) || self.is_quarantined(workspace_id) {
+        if !self.allows(workspace_id)
+            || self.is_quarantined(workspace_id)
+            || self.is_deleted(workspace_id)
+        {
             return StoredBlobs::new();
         }
         let result = self.store(workspace_id).and_then(|store| {
@@ -54,6 +61,10 @@ impl LocalDocStore for SqliteLocalStore {
     }
 
     fn put_blob(&self, workspace_id: &str, blob_id: &str, bytes: &[u8]) -> Result<()> {
+        ensure!(
+            !self.is_deleted(workspace_id),
+            "workspace `{workspace_id}` is deleted"
+        );
         self.allow(workspace_id)?;
         let store = self.store(workspace_id)?;
         self.runtime.block_on(store.storage().set_blob(SetBlob {
@@ -65,7 +76,10 @@ impl LocalDocStore for SqliteLocalStore {
     }
 
     fn list_blob_metadata(&self, workspace_id: &str) -> Result<Vec<(String, u64)>> {
-        if !self.allows(workspace_id) || self.is_quarantined(workspace_id) {
+        if !self.allows(workspace_id)
+            || self.is_quarantined(workspace_id)
+            || self.is_deleted(workspace_id)
+        {
             return Ok(Vec::new());
         }
         let store = self.store(workspace_id)?;
@@ -77,10 +91,45 @@ impl LocalDocStore for SqliteLocalStore {
     }
 
     fn delete_blob(&self, workspace_id: &str, blob_id: &str) -> Result<()> {
+        ensure!(
+            !self.is_quarantined(workspace_id),
+            "workspace `{workspace_id}` is isolated"
+        );
+        ensure!(
+            !self.is_deleted(workspace_id),
+            "workspace `{workspace_id}` is deleted"
+        );
         ensure!(self.allows(workspace_id), "the workspace is unknown");
+        self.drain();
+        ensure!(
+            !self
+                .queue
+                .borrow()
+                .iter()
+                .any(|(_, write)| write.workspace() == workspace_id),
+            "workspace `{workspace_id}` has pending document writes"
+        );
         let store = self.store(workspace_id)?;
-        let deleted = store.storage().delete_blob(blob_id, true, 0);
-        Ok(self.runtime.block_on(deleted)?)
+        let candidates = BTreeSet::from([blob_id.to_owned()]);
+        self.runtime.block_on(async {
+            let mut found = BTreeSet::new();
+            for doc_id in store.storage().list_doc_ids().await? {
+                if let Some(record) = store.storage().get_doc_readonly(&doc_id).await? {
+                    DesktopDocStore::collect_doc_blob_keys(
+                        &doc_id,
+                        &record.bin,
+                        &candidates,
+                        &mut found,
+                    )?;
+                    ensure!(
+                        !found.contains(blob_id),
+                        "blob `{blob_id}` is referenced by document `{doc_id}`"
+                    );
+                }
+            }
+            store.storage().delete_blob(blob_id, true, 0).await?;
+            Ok(())
+        })
     }
 
     fn set_tabs(&self, workspace_id: &str, tabs: &str) {
@@ -156,5 +205,133 @@ impl LocalDocStore for SqliteLocalStore {
             }
         });
         self.report(result);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW_MS: i64 = 1_764_400_000_000;
+
+    fn fresh(name: &str) -> (PathBuf, SqliteLocalStore) {
+        let dir = std::env::temp_dir().join(format!(
+            "affine-desktop-docstore-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let store = SqliteLocalStore::open(&dir, Rc::new(|| NOW_MS)).unwrap();
+        (dir, store)
+    }
+
+    fn page_with_image(doc_id: &str, blob_id: &str) -> Vec<u8> {
+        use blocksuite_playground_doc::{schema::BlockSpec, session::PageDocSession};
+
+        let mut page = PageDocSession::new(doc_id, 19).unwrap();
+        page.add_block(
+            "root",
+            BlockSpec::Page {
+                title: doc_id.to_owned(),
+            },
+            None,
+            None,
+            1,
+        )
+        .unwrap();
+        page.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            2,
+        )
+        .unwrap();
+        page.add_block(
+            "img",
+            BlockSpec::Image {
+                source_id: blob_id.to_owned(),
+                caption: String::new(),
+                width: 100.0,
+                height: 100.0,
+                xywh: None,
+            },
+            Some("note"),
+            None,
+            3,
+        )
+        .unwrap();
+        page.encode_update_v1().unwrap()
+    }
+
+    #[test]
+    fn quarantined_and_deleted_workspaces_block_blob_reads_and_deletes() {
+        let (dir, store) = fresh("quarantine-fence");
+        store.put_blob("isolated", "kept", b"kept").unwrap();
+        store.put_blob("gone", "old", b"old").unwrap();
+        store.close().unwrap();
+        drop(store);
+
+        let path = workspace_path(&dir, "isolated").unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, b"damaged").unwrap();
+
+        let store = SqliteLocalStore::open(&dir, Rc::new(|| NOW_MS)).unwrap();
+        assert!(!store.load().unwrap().contains_key("isolated"));
+        assert!(store.is_quarantined("isolated"));
+        assert!(store.allows("isolated"));
+
+        assert!(store.list_blob_metadata("isolated").unwrap().is_empty());
+        assert!(store.load_blobs("isolated").is_empty());
+        assert!(store.delete_blob("isolated", "kept").is_err());
+        assert!(store.put_blob("isolated", "new", b"new").is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"damaged");
+
+        store.clear_workspace_blobs("gone");
+        assert!(store.is_deleted("gone"));
+        assert!(store.list_blob_metadata("gone").unwrap().is_empty());
+        assert!(store.load_blobs("gone").is_empty());
+        assert!(store.delete_blob("gone", "old").is_err());
+        assert!(store.put_blob("gone", "new", b"new").is_err());
+        assert!(!store.allows("gone"));
+
+        store.close().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn delete_blob_enforces_pending_write_and_stored_reference_fences() {
+        let (dir, store) = fresh("purge-fence");
+        store.put_blob("shared", "used-in-doc", b"img-a").unwrap();
+        store.put_blob("shared", "used-later", b"img-b").unwrap();
+        store.put_blob("shared", "orphan", b"orphan").unwrap();
+        store.put_blob("shared", "orphan-2", b"orphan-2").unwrap();
+        store.push_update("shared", "doc-1", page_with_image("doc-1", "used-in-doc"));
+        store.flush().unwrap();
+
+        assert!(store.delete_blob("shared", "used-in-doc").is_err());
+        store.delete_blob("shared", "orphan").unwrap();
+        let blobs = store.load_blobs("shared");
+        assert!(blobs.contains_key("used-in-doc"));
+        assert!(!blobs.contains_key("orphan"));
+
+        // Queue a pending doc write for `shared` behind a blocked index write.
+        let blocked = dir.join("local-workspaces.json.tmp");
+        fs::create_dir(&blocked).unwrap();
+        store.push_update("blocker", "p", page_with_image("p", "none"));
+        store.push_update("shared", "doc-2", page_with_image("doc-2", "used-later"));
+        assert!(store.delete_blob("shared", "orphan-2").is_err());
+        assert!(store.delete_blob("shared", "used-later").is_err());
+
+        // Unblocking lets delete_blob drain `doc-2`, then reject `used-later` and allow `orphan-2`.
+        fs::remove_dir(&blocked).unwrap();
+        assert!(store.delete_blob("shared", "used-later").is_err());
+        store.delete_blob("shared", "orphan-2").unwrap();
+        let remaining = store.load_blobs("shared");
+        assert!(remaining.contains_key("used-in-doc"));
+        assert!(remaining.contains_key("used-later"));
+        assert!(!remaining.contains_key("orphan-2"));
+
+        store.close().unwrap();
+        fs::remove_dir_all(dir).unwrap();
     }
 }
