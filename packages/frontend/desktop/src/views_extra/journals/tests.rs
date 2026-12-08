@@ -13,15 +13,15 @@ use crate::{register_desktop_fonts, sqlite_loader::SqliteLazyBacking};
 const TODAY: &str = "2026-12-02";
 const YESTERDAY: &str = "2026-12-01";
 
-struct TestShell {
+pub(super) struct TestShell {
     app: ApplicationHandle,
     platform: std::rc::Rc<HeadlessPlatform>,
-    window: HeadlessWindow,
+    pub(super) window: HeadlessWindow,
     handle: WindowHandle<DesktopShellView>,
 }
 
 impl TestShell {
-    fn open(mut state: DesktopAppState, width: u32) -> Self {
+    pub(super) fn open(mut state: DesktopAppState, width: u32) -> Self {
         state.web_chrome = true;
         let platform = HeadlessPlatform::new(width, 800, 1.0);
         let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
@@ -59,7 +59,7 @@ impl TestShell {
         self.state(|state| assert_eq!(state.split.panes.len(), 2));
     }
 
-    fn frame(&self) -> FrameSnapshot {
+    pub(super) fn frame(&self) -> FrameSnapshot {
         self.platform.run_until_parked();
         self.app.update(|cx| {
             self.handle
@@ -75,7 +75,7 @@ impl TestShell {
     }
 
     #[track_caller]
-    fn click(&self, id: &str) {
+    pub(super) fn click(&self, id: &str) {
         let snapshot = self.frame();
         let button = snapshot.elements.get(id).unwrap_or_else(|| {
             panic!(
@@ -92,7 +92,7 @@ impl TestShell {
         self.frame();
     }
 
-    fn state<R>(&self, action: impl FnOnce(&mut DesktopAppState) -> R) -> R {
+    pub(super) fn state<R>(&self, action: impl FnOnce(&mut DesktopAppState) -> R) -> R {
         self.app.update(|cx| {
             self.handle
                 .update(cx, |shell, _, cx| {

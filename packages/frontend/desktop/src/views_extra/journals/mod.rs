@@ -3,8 +3,6 @@ mod tz;
 
 pub(crate) use tz::LocalZone;
 
-use std::collections::BTreeSet;
-
 use affine_client::nav::{LocationChoice, LocationRef};
 use blocksuite_editor::{block_flow::civil_from_days, database::parse_date_input_ms};
 use ui::{
@@ -36,6 +34,11 @@ const MONTHS: [&str; 12] = [
     "November",
     "December",
 ];
+/// The labels of the dates of a month, so that no frame formats them.
+const DATE_LABELS: [&str; 31] = [
+    "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17",
+    "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31",
+];
 const WEEKDAYS: [&str; 7] = [
     "Sunday",
     "Monday",
@@ -66,6 +69,14 @@ fn iso_date(day: i64) -> String {
 fn parse_day(date: &str) -> Option<i64> {
     let day = parse_date_input_ms(date, &|_| 0)?.div_euclid(DAY_MS);
     (iso_date(day) == date).then_some(day)
+}
+
+fn date_label(day: i64) -> &'static str {
+    let date = civil_from_days(day).2 as usize;
+    DATE_LABELS
+        .get(date.wrapping_sub(1))
+        .copied()
+        .unwrap_or_default()
 }
 
 fn weekday(day: i64) -> usize {
@@ -115,7 +126,10 @@ impl RenderOnce for JournalPlaceholder {
             writable,
             Some(palette.accent),
         )
-        .snapshot("desktop.journals.create", Some("desktop.journals.view"));
+        .snapshot(
+            ui::snap_id!("desktop.journals.create"),
+            Some("desktop.journals.view"),
+        );
         let create = if writable {
             let date = date.to_owned();
             let shell = self.shell.clone();
@@ -193,7 +207,10 @@ impl RenderOnce for JournalPlaceholder {
             .child(placeholder);
         div()
             .id("desktop.journals.view")
-            .snapshot("desktop.journals.view", Some("desktop.workbench"))
+            .snapshot(
+                ui::snap_id!("desktop.journals.view"),
+                Some("desktop.workbench"),
+            )
             .flex()
             .flex_col()
             .size_full()
@@ -274,14 +291,17 @@ impl DesktopShellView {
     }
 }
 
+/// The month calendar and the panel of the Journal tab in one scroll container with the ID
+/// `scroll_key`.
 pub(super) fn journal_month_picker(
+    scroll_key: ElementId,
     palette: DesktopPalette,
-    cx: &Context<DesktopShellView>,
+    shell: Entity<DesktopShellView>,
 ) -> impl IntoElement + use<> {
     ui::ViewElement::new(CalendarView {
-        kind: CalendarKind::Month,
+        kind: CalendarKind::Month { scroll_key },
         palette,
-        shell: cx.entity(),
+        shell,
     })
 }
 
@@ -291,7 +311,9 @@ enum CalendarKind {
         width: f32,
         show_doc_today: bool,
     },
-    Month,
+    Month {
+        scroll_key: ElementId,
+    },
 }
 
 struct CalendarView {
@@ -314,7 +336,7 @@ impl RenderOnce for CalendarView {
                 };
                 (pane_idx, width, prefix)
             }
-            CalendarKind::Month => (
+            CalendarKind::Month { .. } => (
                 shell.state.split.active_pane,
                 0.0,
                 "desktop.inspector.journal".into(),
@@ -405,7 +427,6 @@ impl RenderOnce for CalendarView {
                 .children((first..first + count).map(|target| {
                     let label =
                         &WEEKDAYS[weekday(target)][..if cell_width >= 30.0 { 3 } else { 1 }];
-                    let date = civil_from_days(target).2;
                     day_button(
                         ui::snap_id!("{prefix}.day.{}", iso_date(target)),
                         target,
@@ -417,7 +438,7 @@ impl RenderOnce for CalendarView {
                     .w(px(cell_width))
                     .h(px(36.0))
                     .child(div().text_size(px(10.0)).child(label))
-                    .child(date.to_string())
+                    .child(date_label(target))
                     .on_click(select(target))
                 }))
                 .child(
@@ -467,19 +488,13 @@ impl RenderOnce for CalendarView {
             return row.into_any_element();
         }
 
+        let CalendarKind::Month { scroll_key } = self.kind else {
+            return div().into_any_element();
+        };
         let activity = panel::Activity::cached(&location, &self.shell, window, app);
-        let shell = self.shell.read(app);
         let (year, _, _) = civil_from_days(day);
         let title = format!("{} {year}", MONTHS[month_number as usize - 1]);
-        let theme = shell.state.theme;
-        let journal_dates: BTreeSet<String> = shell
-            .state
-            .store
-            .docs
-            .values()
-            .filter(|entry| !entry.meta.trashed)
-            .filter_map(|entry| entry.meta.journal_date.clone())
-            .collect();
+        let theme = self.shell.read(app).state.theme;
         let reset_month = browse(today);
         let select_today = select(today);
         let previous = month_start(month_start(day) - 1);
@@ -549,15 +564,10 @@ impl RenderOnce for CalendarView {
                     .flex()
                     .gap(px(4.0))
                     .children((week..week + 7).map(|target| {
-                        let (_, target_month, number) = civil_from_days(target);
-                        let in_month = target_month == month_number;
-                        let date = iso_date(target);
-                        let dots = (
-                            journal_dates.contains(&date),
-                            activity.dates.contains(&date),
-                        );
+                        let in_month = civil_from_days(target).1 == month_number;
+                        let dots = (activity.has_journal(target), activity.has_activity(target));
                         day_button(
-                            ui::snap_id!("desktop.inspector.journal.day.{date}"),
+                            ui::snap_id!("desktop.inspector.journal.day.{}", iso_date(target)),
                             target,
                             selected,
                             today,
@@ -567,28 +577,32 @@ impl RenderOnce for CalendarView {
                         .flex_1()
                         .min_w_0()
                         .h(px(36.0))
-                        .child(number.to_string())
+                        .child(date_label(target))
                         .gap(px(2.0))
-                        .child(panel::date_dots(&date, dots, target == selected, theme))
+                        .child(panel::date_dots(target, dots, target == selected, theme))
                         .on_click(select(target))
                     }))
             }));
+        let scroll = panel::JournalScroll::keyed(scroll_key.clone(), window, app);
         let panel = panel::journal_panel(
             selected,
             &activity,
             &self.shell,
             &location,
+            &scroll,
             palette,
             window,
             app,
         );
-        div()
+        let content = div()
             .flex()
             .flex_col()
             .gap(px(16.0))
+            .w_full()
+            .p(px(16.0))
             .child(calendar)
-            .child(panel)
-            .into_any_element()
+            .child(panel);
+        panel::scroll_view(scroll_key, &scroll, content, app).into_any_element()
     }
 }
 

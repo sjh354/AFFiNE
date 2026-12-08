@@ -20,8 +20,8 @@ pub(crate) use properties::render_doc_info_body;
 use reorder::{ReorderList, frame_order_updates, write_frame_order};
 
 use ui::{
-    Anchor, AnyElement, AnyView, App, AppContext as _, Bounds, Context, Div, Entity, FontWeight,
-    Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, Stateful,
+    Anchor, AnyView, App, AppContext as _, Bounds, Context, Div, Entity, FontWeight, Hsla,
+    InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, Stateful,
     StatefulInteractiveElement, Styled, Window, anchored, canvas, div, point, px, svg,
 };
 use ui_tokens::{
@@ -158,8 +158,6 @@ pub(crate) fn render_doc_inspector(
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
 ) -> impl IntoElement {
-    let journal_picker = (doc_id.is_none() || tab == DocInspectorTab::Journal)
-        .then(|| super::journals::journal_month_picker(palette, cx).into_any_element());
     let workspace_id = shell.state.store.active_workspace().id.clone();
     let scope = doc_id.map(|doc| shell.doc_scope(doc));
     let epoch = scope.as_ref().and_then(|scope| shell.scope_epoch(scope));
@@ -170,7 +168,6 @@ pub(crate) fn render_doc_inspector(
         workspace_id,
         palette,
         shell: cx.entity(),
-        journal_picker,
         contributed,
     })
 }
@@ -181,7 +178,6 @@ struct RightSidebar {
     workspace_id: String,
     palette: DesktopPalette,
     shell: Entity<DesktopShellView>,
-    journal_picker: Option<AnyElement>,
     contributed: Option<AnyView>,
 }
 
@@ -267,11 +263,8 @@ impl RenderOnce for RightSidebar {
                 .children(self.contributed)
                 .into_any_element(),
             (Some(DocInspectorTab::Journal), _) => {
-                let mut body = div().flex().flex_col().gap(px(10.0)).w_full();
-                if let Some(picker) = self.journal_picker {
-                    body = body.child(picker);
-                }
-                vertical_scroll(key, body.p(px(16.0))).into_any_element()
+                super::journals::journal_month_picker(key.into(), self.palette, self.shell.clone())
+                    .into_any_element()
             }
             _ => div()
                 .snapshot("desktop.inspector.empty", Some("desktop.inspector"))

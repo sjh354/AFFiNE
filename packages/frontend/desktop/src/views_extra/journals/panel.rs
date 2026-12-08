@@ -2,19 +2,22 @@
 //! share the selected date, and the documents created or updated on that date.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    cell::Cell,
+    collections::{BTreeMap, HashMap},
+    ops::Range,
     rc::Rc,
 };
 
 use affine_store::directory::{DocId, DocMode, DocQuery};
+use blocksuite_editor::scroll::{ScrollAxis, wheel_delta};
 use ui::{
-    AnyElement, App, ClickEvent, Div, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder as _, px, svg,
+    AnyElement, App, ClickEvent, Div, ElementId, Entity, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, canvas,
+    div, prelude::FluentBuilder as _, px, svg,
 };
 use ui_tokens::ThemeMode;
 
-use super::{DAY_MS, iso_date, tz::LocalZone};
+use super::{DAY_MS, iso_date, parse_day, tz::LocalZone};
 use crate::{
     DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG, JOURNAL_ICON_SVG,
     TRASH_ICON_SVG,
@@ -31,15 +34,43 @@ use crate::{
 
 /// `MAX_CONFLICT_COUNT` of the web panel: more journals of one date fold under a toggle.
 const MAX_CONFLICTS: usize = 5;
+/// The gap between two document rows.
+const ROW_GAP: f32 = 4.0;
+/// The distance from the top of one document row to the top of the next: the fixed 30 px row
+/// and the gap below it.
+const ROW_PITCH: f32 = 30.0 + ROW_GAP;
+/// A list of at most this many rows mounts all of them.
+const MOUNT_ALL: usize = 24;
+/// The rows that a long list mounts above and below the viewport.
+const OVERSCAN_ROWS: usize = 4;
 
-/// Created and updated times of the documents outside Trash, with their local calendar days.
+/// The documents outside Trash by local calendar day: the journals of each date, and the
+/// documents created or updated on each day.
 pub(super) struct Activity {
-    /// The workspace and metadata revision that the times come from.
+    /// The workspace and metadata revision that the index comes from. The revision advances on
+    /// each change to a journal date, to Trash, to the document list, and to an updated time.
     key: (String, u64),
-    created: Vec<(String, i64, i64)>,
-    updated: Vec<(String, i64, i64)>,
-    /// Days on which a document was created or updated, for the second calendar dot.
-    pub(super) dates: BTreeSet<String>,
+    created: BTreeMap<i64, Rc<[String]>>,
+    updated: BTreeMap<i64, Rc<[String]>>,
+    journals: BTreeMap<i64, Rc<[String]>>,
+}
+
+/// Groups `(id, time, day)` entries by day. Each day lists its documents oldest first, and IDs
+/// break ties.
+fn by_day(mut entries: Vec<(String, i64, i64)>) -> BTreeMap<i64, Rc<[String]>> {
+    entries.sort_unstable_by(|(a, a_ms, a_day), (b, b_ms, b_day)| {
+        (a_day, a_ms, a).cmp(&(b_day, b_ms, b))
+    });
+    let mut days = BTreeMap::new();
+    let mut entries = entries.into_iter().peekable();
+    while let Some((id, _, day)) = entries.next() {
+        let mut ids = vec![id];
+        while let Some((id, ..)) = entries.next_if(|entry| entry.2 == day) {
+            ids.push(id);
+        }
+        days.insert(day, ids.into());
+    }
+    days
 }
 
 impl Activity {
@@ -47,7 +78,7 @@ impl Activity {
         (store.active_workspace().id.clone(), store.derived.meta_rev)
     }
 
-    /// Read the times of `store`. `offset` gives the minutes that the local calendar runs ahead
+    /// Read the index of `store`. `offset` gives the minutes that the local calendar runs ahead
     /// of UTC at a time.
     pub(super) fn read(store: &DesktopDocStore, offset: impl Fn(i64) -> i32) -> Self {
         let created_at: HashMap<DocId, i64> = store
@@ -62,38 +93,35 @@ impl Activity {
                     .collect()
             })
             .unwrap_or_default();
-        let day = |ms: i64| {
+        let local_day = |ms: i64| {
             ms.saturating_add(i64::from(offset(ms)) * 60_000)
                 .div_euclid(DAY_MS)
         };
-        let mut activity = Self {
-            key: Self::key(store),
-            created: Vec::new(),
-            updated: Vec::new(),
-            dates: BTreeSet::new(),
-        };
+        let (mut created, mut updated, mut journals) = (Vec::new(), Vec::new(), Vec::new());
         for entry in store.docs.values().filter(|entry| !entry.meta.trashed) {
             let id = &entry.meta.id;
+            if let Some(day) = entry.meta.journal_date.as_deref().and_then(parse_day) {
+                journals.push((id.clone(), 0, day));
+            }
             if let Some(&ms) = DocId::new(id.as_str())
                 .ok()
                 .and_then(|doc| created_at.get(&doc))
             {
-                activity.created.push((id.clone(), ms, day(ms)));
+                created.push((id.clone(), ms, local_day(ms)));
             }
             if let Some(ms) = normalize_timestamp(entry.meta.updated_at_ms) {
-                activity.updated.push((id.clone(), ms, day(ms)));
+                updated.push((id.clone(), ms, local_day(ms)));
             }
         }
-        activity.dates = activity
-            .created
-            .iter()
-            .chain(&activity.updated)
-            .map(|&(_, _, day)| iso_date(day))
-            .collect();
-        activity
+        Self {
+            key: Self::key(store),
+            created: by_day(created),
+            updated: by_day(updated),
+            journals: by_day(journals),
+        }
     }
 
-    /// The activity of the pane, read again only when the workspace or its metadata changed.
+    /// The index of the pane, read again only when the workspace or its metadata changed.
     pub(super) fn cached(
         location: &PaneLocation,
         shell: &Entity<DesktopShellView>,
@@ -119,18 +147,29 @@ impl Activity {
     }
 
     /// Documents of `field` on `day`, oldest first.
-    fn on(&self, field: Field, day: i64) -> Vec<String> {
-        let list = match field {
+    fn on(&self, field: Field, day: i64) -> &[String] {
+        let days = match field {
             Field::Created => &self.created,
             Field::Updated => &self.updated,
         };
-        let mut docs: Vec<_> = list.iter().filter(|entry| entry.2 == day).collect();
-        docs.sort_by(|(a, a_ms, _), (b, b_ms, _)| a_ms.cmp(b_ms).then_with(|| a.cmp(b)));
-        docs.into_iter().map(|(id, ..)| id.clone()).collect()
+        days.get(&day).map_or(&[][..], |ids| &ids[..])
+    }
+
+    /// The journals of `day` in ID order.
+    fn journals_on(&self, day: i64) -> &[String] {
+        self.journals.get(&day).map_or(&[][..], |ids| &ids[..])
+    }
+
+    pub(super) fn has_journal(&self, day: i64) -> bool {
+        self.journals.contains_key(&day)
+    }
+
+    pub(super) fn has_activity(&self, day: i64) -> bool {
+        self.created.contains_key(&day) || self.updated.contains_key(&day)
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Field {
     #[default]
     Created,
@@ -152,11 +191,156 @@ fn panel_state(location: &PaneLocation, window: &mut Window, app: &mut App) -> E
     )
 }
 
+/// The one scroll container of the Journal tab, which moves the calendar with the lists. The
+/// viewport and the list tops come from the last frame that laid them out.
+pub(super) struct JournalScroll {
+    offset: f32,
+    viewport: f32,
+    /// The tops of the conflict list and of the activity list in content coordinates.
+    tops: [f32; 2],
+    /// The date and the tab that the activity list shows.
+    shown: Option<(i64, Field)>,
+}
+
+impl JournalScroll {
+    pub(super) fn keyed(key: ElementId, window: &mut Window, app: &mut App) -> Entity<Self> {
+        window.use_keyed_state(key, app, |window, _| Self {
+            offset: 0.0,
+            viewport: window.viewport_size().height.into(),
+            tops: [0.0; 2],
+            shown: None,
+        })
+    }
+
+    /// Record the date and the tab of the activity list. When they change, an offset below the
+    /// top of the list moves back to that top, so the new list starts in the viewport.
+    fn show(&mut self, day: i64, field: Field) {
+        if self.shown.is_some_and(|shown| shown != (day, field)) {
+            self.offset = self.offset.min(self.tops[1]);
+        }
+        self.shown = Some((day, field));
+    }
+}
+
+/// The scroll container of the Journal tab around `content`.
+pub(super) fn scroll_view(
+    id: ElementId,
+    scroll: &Entity<JournalScroll>,
+    content: impl IntoElement,
+    app: &App,
+) -> impl IntoElement {
+    let offset = scroll.read(app).offset;
+    let limit = Rc::new(Cell::new(0.0_f32));
+    let wheel_limit = Rc::clone(&limit);
+    let measured = scroll.clone();
+    let measure = canvas(
+        move |bounds, window, app| {
+            let viewport: f32 = window.content_mask().bounds.size.height.into();
+            let max = (f32::from(bounds.size.height) - viewport).max(0.0);
+            limit.set(max);
+            let state = measured.read(app);
+            if state.offset > max || state.viewport != viewport {
+                window.defer(app, move |_, app| {
+                    measured.update(app, |state, cx| {
+                        state.offset = state.offset.min(max);
+                        state.viewport = viewport;
+                        cx.notify();
+                    });
+                });
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .inset_0();
+    let wheel = scroll.clone();
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .relative()
+        .overflow_hidden()
+        .on_scroll(move |event, _, app| {
+            wheel.update(app, |state, cx| {
+                let (_, dy) = wheel_delta(event, 0.0);
+                let mut axis = ScrollAxis::new(state.offset, wheel_limit.get());
+                if axis.apply(dy) {
+                    state.offset = axis.offset;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            });
+        })
+        .child(
+            div()
+                .relative()
+                .top(px(-offset))
+                .flex_shrink(0.0)
+                .w_full()
+                .child(content)
+                .child(measure),
+        )
+}
+
+/// The rows of a list of `count` rows at `top` that a viewport of `height` at `offset` shows,
+/// with `OVERSCAN_ROWS` more on each side. A viewport below the end shows the last rows.
+fn visible_rows(count: usize, top: f32, offset: f32, height: f32) -> Range<usize> {
+    if count <= MOUNT_ALL {
+        return 0..count;
+    }
+    // The casts take NaN and negative values to zero.
+    let first = ((offset - top) / ROW_PITCH).floor() as usize;
+    let end = ((offset + height - top) / ROW_PITCH).ceil() as usize;
+    let shown = end.saturating_sub(first).max(1);
+    let first = first.min(count.saturating_sub(shown));
+    first.saturating_sub(OVERSCAN_ROWS)
+        ..first
+            .saturating_add(shown)
+            .saturating_add(OVERSCAN_ROWS)
+            .min(count)
+}
+
+/// The space of `rows` rows that a list does not mount, less the list gap beside it.
+fn spacer(rows: usize) -> Option<Div> {
+    (rows > 0).then(|| {
+        div()
+            .flex_shrink(0.0)
+            .h(px(rows as f32 * ROW_PITCH - ROW_GAP))
+    })
+}
+
+/// Records the top of list `list` (`0` for the conflicts, `1` for the activity) in content
+/// coordinates.
+fn list_top(scroll: &Entity<JournalScroll>, list: usize, offset: f32) -> impl IntoElement {
+    let scroll = scroll.clone();
+    canvas(
+        move |bounds, window, app| {
+            let viewport_top = f32::from(window.content_mask().bounds.origin.y);
+            let top = f32::from(bounds.origin.y) - viewport_top + offset;
+            if (scroll.read(app).tops[list] - top).abs() > 0.5 {
+                window.defer(app, move |_, app| {
+                    scroll.update(app, |state, cx| {
+                        state.tops[list] = top;
+                        cx.notify();
+                    });
+                });
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
 pub(super) fn journal_panel(
     day: i64,
     activity: &Activity,
     shell: &Entity<DesktopShellView>,
     location: &PaneLocation,
+    scroll: &Entity<JournalScroll>,
     palette: DesktopPalette,
     window: &mut Window,
     app: &mut App,
@@ -167,17 +351,20 @@ pub(super) fn journal_panel(
         window,
         app,
     );
+    let (field, show_all_conflicts) = {
+        let panel = state.read(app);
+        (panel.field, panel.show_all_conflicts)
+    };
+    scroll.update(app, |scroll, _| scroll.show(day, field));
+    let JournalScroll {
+        offset,
+        viewport,
+        tops: [conflicts_top, items_top],
+        ..
+    } = *scroll.read(app);
     let view = shell.read(app);
     let theme = view.state.theme;
-    let date = iso_date(day);
-    let journals: Vec<String> = view
-        .state
-        .store
-        .docs
-        .values()
-        .filter(|entry| !entry.meta.trashed && entry.meta.journal_date.as_deref() == Some(&date))
-        .map(|entry| entry.meta.id.clone())
-        .collect();
+    let journals = activity.journals_on(day);
     let current = view
         .state
         .split
@@ -185,26 +372,26 @@ pub(super) fn journal_panel(
         .active_route()
         .doc_id()
         .map(str::to_owned);
-    let panel = state.read(app);
-    let field = panel.field;
     let mut root = div().flex().flex_col().gap(px(16.0)).w_full();
     if journals.len() > 1 {
         let writable = !view.state.store.is_readonly_sqlite();
-        let shown = if panel.show_all_conflicts {
+        let shown = if show_all_conflicts {
             journals.len()
         } else {
-            MAX_CONFLICTS
+            journals.len().min(MAX_CONFLICTS)
         };
-        let more = journals.len().saturating_sub(shown);
+        let more = journals.len() - shown;
+        let rows = visible_rows(shown, conflicts_top, offset, viewport);
         let mut block = div()
             .snapshot(
-                "desktop.inspector.journal.conflict",
+                ui::snap_id!("desktop.inspector.journal.conflict"),
                 Some("desktop.inspector"),
             )
             .flex()
             .flex_col()
-            .gap(px(4.0));
-        for id in journals.iter().take(shown) {
+            .gap(px(ROW_GAP))
+            .children(spacer(rows.start));
+        for id in &journals[rows.clone()] {
             let trash = div()
                 .id(SharedString::from(format!("journal-conflict-trash-{id}")))
                 .snapshot(
@@ -251,12 +438,13 @@ pub(super) fn journal_panel(
                 .child(trash),
             );
         }
+        block = block.children(spacer(shown - rows.end));
         if more > 0 {
             block = block.child(
                 div()
                     .id("journal-conflict-more")
                     .snapshot(
-                        "desktop.inspector.journal.conflict.more",
+                        ui::snap_id!("desktop.inspector.journal.conflict.more"),
                         Some("desktop.inspector.journal.conflict"),
                     )
                     .flex()
@@ -280,7 +468,12 @@ pub(super) fn journal_panel(
                     }),
             );
         }
-        root = root.child(block);
+        root = root.child(
+            div()
+                .relative()
+                .child(block)
+                .child(list_top(scroll, 0, offset)),
+        );
     }
 
     let created = activity.on(Field::Created, day);
@@ -347,15 +540,20 @@ pub(super) fn journal_panel(
             })
     };
     let list = match field {
-        Field::Created => &created,
-        Field::Updated => &updated,
+        Field::Created => created,
+        Field::Updated => updated,
     };
-    let mut items = div().flex().flex_col().gap(px(4.0));
+    let rows = visible_rows(list.len(), items_top, offset, viewport);
+    let mut items = div()
+        .flex()
+        .flex_col()
+        .gap(px(ROW_GAP))
+        .children(spacer(rows.start));
     if list.is_empty() {
         items = items.child(
             div()
                 .snapshot(
-                    "desktop.inspector.journal.activity.empty",
+                    ui::snap_id!("desktop.inspector.journal.activity.empty"),
                     Some("desktop.inspector"),
                 )
                 .flex()
@@ -371,7 +569,7 @@ pub(super) fn journal_panel(
                 }),
         );
     }
-    for id in list {
+    for id in &list[rows.clone()] {
         items = items.child(doc_item(
             id,
             "activity",
@@ -381,6 +579,7 @@ pub(super) fn journal_panel(
             app,
         ));
     }
+    items = items.children(spacer(list.len() - rows.end));
     root = root.child(
         div()
             .flex()
@@ -394,7 +593,12 @@ pub(super) fn journal_panel(
                     .child(tab(Field::Created, "Created", created.len()))
                     .child(tab(Field::Updated, "Updated", updated.len())),
             )
-            .child(items),
+            .child(
+                div()
+                    .relative()
+                    .child(items)
+                    .child(list_top(scroll, 1, offset)),
+            ),
     );
     if let Some(prompt) =
         render_trash_prompt(&prompt, shell, (palette, theme), window, app, |_, _| {})
@@ -457,6 +661,7 @@ fn doc_item(
         .flex()
         .items_center()
         .gap(px(8.0))
+        .flex_shrink(0.0)
         .h(px(30.0))
         .px(px(4.0))
         .rounded(px(4.0))
@@ -519,7 +724,7 @@ fn duplicate_tag(theme: ThemeMode) -> AnyElement {
 /// The calendar dots of one date: a journal exists (blue), and a document was created or
 /// updated (red). The selected date shows none.
 pub(super) fn date_dots(
-    date: &str,
+    day: i64,
     (journal, activity): (bool, bool),
     selected: bool,
     theme: ThemeMode,
@@ -528,7 +733,7 @@ pub(super) fn date_dots(
     let dot = |kind: &str, token: &str| {
         div()
             .snapshot(
-                ui::snap_id!("desktop.inspector.journal.dot.{kind}.{date}"),
+                ui::snap_id!("desktop.inspector.journal.dot.{kind}.{}", iso_date(day)),
                 None,
             )
             .size(px(4.0))
@@ -553,30 +758,182 @@ mod tests {
     use affine_store::directory::DocMode;
     use ui_tokens::ThemeMode;
 
-    use super::{Activity, Field};
-    use crate::DesktopAppState;
+    use ui::{
+        Modifiers, PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point, px,
+    };
+
+    use super::{Activity, Field, JournalScroll, MOUNT_ALL, ROW_PITCH, by_day, visible_rows};
+    use crate::{DesktopAppState, split_view::DesktopRoute};
+
+    #[test]
+    fn a_thousand_documents_of_one_day_mount_rows_near_the_viewport_and_follow_scroll_and_trash() {
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        state.navigate_active_pane(DesktopRoute::AllDocs);
+        // Noon UTC stays on the same local day in each zone within 11 hours of UTC.
+        let noon = super::parse_day("2026-12-02").unwrap() * super::DAY_MS + 43_200_000;
+        let ids: Vec<String> = (0..1_000)
+            .map(|n| {
+                (state.store).create_doc(format!("Note {n:04}"), DocMode::Page, None, noon + n)
+            })
+            .collect();
+        let shell = super::super::tests::TestShell::open(state, 1280);
+        shell.click("desktop.topbar.inspector_toggle");
+        shell.click("desktop.inspector.tab.journal");
+        let row = |id: &str| format!("desktop.inspector.journal.activity.{id}");
+        let mounted = || {
+            let frame = shell.frame();
+            let count = |prefix: &str| {
+                (frame.elements.keys())
+                    .filter(|id| id.starts_with(prefix))
+                    .count()
+            };
+            let rows: Vec<usize> = ids
+                .iter()
+                .enumerate()
+                .filter_map(|(index, id)| frame.elements.contains_key(&row(id)).then_some(index))
+                .collect();
+            let all_rows = count("desktop.inspector.journal.activity.");
+            let days = count("desktop.inspector.journal.day.");
+            (frame, rows, all_rows, days)
+        };
+        // The list starts below the calendar, so the calendar days and the rows share the
+        // viewport.
+        let (frame, rows, all_rows, days) = mounted();
+        assert_eq!(rows.first(), Some(&0), "{rows:?}");
+        assert!(all_rows + days <= 68, "{all_rows} rows and {days} days");
+        let first = frame.elements[&row(&ids[0])].bounds;
+        shell
+            .window
+            .dispatch_input(PlatformInput::Scroll(ScrollEvent {
+                position: point(px(first.x + 10.0), px(first.y + 10.0)),
+                delta: ScrollDelta::Pixels(point(px(0.0), px(-2_000.0))),
+                modifiers: Modifiers::default(),
+                touch_phase: TouchPhase::Moved,
+                source: ScrollSource::Pointer,
+            }));
+        // A viewport full of rows mounts them and the overscan rows on each side.
+        let (_, rows, all_rows, _) = mounted();
+        assert!(all_rows <= 40, "{all_rows} rows");
+        assert!(rows.first().is_some_and(|&first| first >= 30), "{rows:?}");
+        assert!(
+            rows.windows(2).all(|pair| pair[1] == pair[0] + 1),
+            "{rows:?}"
+        );
+
+        let trashed = ids[rows[rows.len() / 2]].clone();
+        shell.state(|state| assert!(state.store.trash_doc(&trashed, noon + 2_000)));
+        assert!(!shell.frame().elements.contains_key(&row(&trashed)));
+        let journal = ids[rows[0]].clone();
+        assert!(
+            !shell
+                .frame()
+                .elements
+                .contains_key("desktop.inspector.journal.conflict")
+        );
+        shell.state(|state| {
+            state
+                .store
+                .docs
+                .get_mut(&journal)
+                .unwrap()
+                .meta
+                .journal_date = Some("2026-12-02".into());
+            state.store.touch_meta();
+        });
+        let item = format!("desktop.inspector.journal.conflict.item.{journal}");
+        assert!(shell.frame().elements.contains_key(&item));
+    }
+
+    #[test]
+    fn a_new_date_or_tab_moves_an_offset_inside_the_list_back_to_its_top() {
+        let mut scroll = JournalScroll {
+            offset: 2_000.0,
+            viewport: 600.0,
+            tops: [0.0, 350.0],
+            shown: None,
+        };
+        // (offset before, date, tab, offset after)
+        let steps = [
+            (2_000.0, 1, Field::Created, 2_000.0),
+            (2_000.0, 1, Field::Created, 2_000.0),
+            (2_000.0, 1, Field::Updated, 350.0),
+            (100.0, 2, Field::Updated, 100.0),
+            (900.0, 2, Field::Updated, 900.0),
+            (900.0, 3, Field::Updated, 350.0),
+        ];
+        for (before, day, field, after) in steps {
+            scroll.offset = before;
+            scroll.show(day, field);
+            assert_eq!(scroll.offset, after, "{day} {field:?}");
+        }
+    }
 
     #[test]
     fn documents_of_one_day_list_oldest_first_with_ids_breaking_ties() {
         let day = 20_000;
         let ms = |minutes: i64| day * super::DAY_MS + minutes * 60_000;
-        let entry = |id: &str, minutes| (id.to_owned(), ms(minutes), day);
-        let entries = vec![
-            entry("doc-late", 30),
-            entry("doc-b", 10),
-            entry("doc-a", 10),
-            entry("doc-other-day", 0),
+        let entry = |id: &str, minutes, day| (id.to_owned(), ms(minutes), day);
+        let days = by_day(vec![
+            entry("doc-late", 30, day),
+            entry("doc-b", 10, day),
+            entry("doc-other-day", 0, day + 1),
+            entry("doc-a", 10, day),
+        ]);
+        assert_eq!(&*days[&day], ["doc-a", "doc-b", "doc-late"]);
+        assert_eq!(&*days[&(day + 1)], ["doc-other-day"]);
+        assert_eq!(days.len(), 2);
+    }
+
+    #[test]
+    fn visible_rows_cover_the_viewport_with_overscan_and_mount_short_lists_whole() {
+        let rows = |count, top, offset| visible_rows(count, top, offset, 10.0 * ROW_PITCH);
+        // (row count, list top, offset, mounted rows)
+        let cases = [
+            (0, 0.0, 0.0, 0..0),
+            (MOUNT_ALL, 300.0, 5_000.0, 0..MOUNT_ALL),
+            (1_000, 300.0, 0.0, 0..6),
+            (1_000, 300.0, 300.0 + 100.0 * ROW_PITCH, 96..114),
+            (1_000, 300.0, 300.0 + 100.5 * ROW_PITCH, 96..115),
+            (1_000, 300.0, 1.0e6, 985..1_000),
+            (1_000, 300.0, f32::NAN, 0..5),
         ];
-        let mut activity = Activity {
-            key: (String::new(), 0),
-            created: entries.clone(),
-            updated: entries,
-            dates: Default::default(),
-        };
-        activity.created[3].2 = day + 1;
-        activity.updated[3].2 = day + 1;
+        for (count, top, offset, expected) in cases {
+            assert_eq!(
+                rows(count, top, offset),
+                expected,
+                "{count} rows at {offset}"
+            );
+        }
+    }
+
+    #[test]
+    fn activity_index_follows_journal_dates_trash_and_times_of_each_revision() {
+        let zone = super::LocalZone::from_tz(Some("UTC"));
+        let read =
+            |state: &DesktopAppState| Activity::read(&state.store, |ms| zone.offset_minutes(ms));
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-05");
+        let day = super::parse_day("2026-12-05").unwrap();
+        let ms = day * super::DAY_MS + 3_600_000;
+        let id = state.store.create_doc("Note", DocMode::Page, None, ms);
+        let before = Activity::key(&state.store);
+        let activity = read(&state);
+        assert!(activity.on(Field::Created, day).contains(&id));
+        assert!(!activity.journals_on(day + 1).contains(&id));
+
+        state.store.docs.get_mut(&id).unwrap().meta.journal_date = Some("2026-12-06".into());
+        state.store.touch_meta();
+        let journal = Activity::key(&state.store);
+        assert_ne!(journal, before);
+        let activity = read(&state);
+        assert!(activity.journals_on(day + 1).contains(&id));
+        assert!(activity.has_journal(day + 1));
+
+        assert!(state.store.trash_doc(&id, ms + 1));
+        assert_ne!(Activity::key(&state.store), journal);
+        let activity = read(&state);
+        assert!(!activity.journals_on(day + 1).contains(&id));
         for field in [Field::Created, Field::Updated] {
-            assert_eq!(activity.on(field, day), ["doc-a", "doc-b", "doc-late"]);
+            assert!(!activity.on(field, day).contains(&id));
         }
     }
 
@@ -602,8 +959,6 @@ mod tests {
                 assert!(activity.on(field, day).contains(&id), "{tz}");
                 assert!(!activity.on(field, other).contains(&id), "{tz}");
             }
-            assert!(activity.dates.contains(&super::iso_date(day)), "{tz}");
-            assert!(!activity.dates.contains(&super::iso_date(other)), "{tz}");
             let earlier_zone = super::LocalZone::from_tz(Some(earlier));
             let activity = Activity::read(&state.store, |ms| earlier_zone.offset_minutes(ms));
             assert!(
