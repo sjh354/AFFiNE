@@ -4,17 +4,17 @@ use std::{cell::Cell, rc::Rc};
 
 use affine_store::directory::DocMode;
 use ui::{
-    Bounds, Context, InteractiveElement, IntoElement, ParentElement, Pixels, Stateful,
+    Bounds, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Stateful,
     StatefulInteractiveElement, Styled, anchored, canvas, deferred, div,
     prelude::FluentBuilder as _, px, svg,
 };
 use ui_tokens::ThemeMode;
 
-use super::{SidebarState, TreeMenu, close_drawer};
+use super::{SidebarState, TreeMenu, close_drawer, user_info};
 use crate::{
     CHEVRON_DOWN_SVG, DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG,
     PLUS_ICON_SVG, SEARCH_ICON_SVG, SIDEBAR_TOGGLE_SVG,
-    doc_store::{DesktopDocStore, WorkspaceKind},
+    doc_store::DesktopDocStore,
     i18n::WorkbenchStrings,
     settings_modal::{WorkspaceAvatar, workspace_avatar_for_id},
     sidebar_tree::nav_row,
@@ -24,12 +24,12 @@ use crate::{
 #[derive(Clone, Debug)]
 pub(crate) enum Popup {
     NewDoc,
+    UserMenu,
     Tree(TreeMenu),
     LinkPicker(super::link_picker::LinkPicker),
 }
 
-/// The workspace switcher, with the sidebar switch when `switch` is set and the sidebar does
-/// not float.
+/// The workspace switcher, `<UserInfo />` account avatar, and optional sidebar collapse button.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn workspace_header(
     sidebar: &SidebarState,
@@ -38,6 +38,7 @@ pub(super) fn workspace_header(
     cloud: &crate::cloud::DesktopCloudState,
     prefs_path: Option<&std::path::Path>,
     t: &'static WorkbenchStrings,
+    language: &str,
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
 ) -> impl IntoElement + use<> {
@@ -58,17 +59,19 @@ pub(super) fn workspace_header(
     .when_some(trigger_bounds.clone(), |el, bounds| {
         el.relative()
             .child(trigger_hit_area(bounds))
-            .child(dropdown(workspace_list(
+            .child(dropdown(user_info::workspace_list(
                 store,
                 cloud,
                 prefs_path,
                 t,
+                language,
                 palette,
                 trigger_bounds,
                 cx,
             )))
     })
     .on_click(cx.listener(|this, _, _, cx| {
+        this.cloud.notifications.visible = false;
         this.state.sidebar.popup = None;
         this.state.sidebar.workspace_menu_open ^= true;
         cx.notify();
@@ -80,13 +83,16 @@ pub(super) fn workspace_header(
         .h(px(38.0))
         .flex_shrink(0.0)
         .child(trigger)
+        .child(user_info::user_info_button(
+            sidebar, cloud, t, language, palette, cx,
+        ))
         .children((switch && !sidebar.hover_floating).then(|| {
             button("desktop.sidebar.switch", SIDEBAR_TOGGLE_SVG, 28.0, palette)
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
         }))
 }
 
-fn workspace_card(
+pub(super) fn workspace_card(
     id: ui::ElementId,
     name: &str,
     avatar: WorkspaceAvatar,
@@ -109,231 +115,10 @@ fn workspace_card(
                 .min_w_0()
                 .truncate()
                 .text_size(px(14.0))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(palette.text_primary)
                 .child(name.to_owned()),
         )
-}
-
-fn caption(label: impl Into<ui::SharedString>, palette: DesktopPalette) -> ui::Div {
-    div()
-        .flex_shrink(0.0)
-        .text_size(px(11.0))
-        .text_color(palette.text_muted)
-        .child(label.into())
-}
-
-fn workspace_list(
-    store: &DesktopDocStore,
-    cloud: &crate::cloud::DesktopCloudState,
-    prefs_path: Option<&std::path::Path>,
-    t: &'static WorkbenchStrings,
-    palette: DesktopPalette,
-    trigger_bounds: Option<PopupTriggerBounds>,
-    cx: &mut Context<DesktopShellView>,
-) -> impl IntoElement + use<> {
-    let mut list = popup_panel(
-        "desktop.sidebar.workspace_menu",
-        300.0,
-        palette,
-        trigger_bounds,
-        cx,
-    );
-    list.style().max_size.height = Some(px(360.0).into());
-    list.style().overflow.y = Some(ui::Overflow::Scroll);
-    use affine_client::auth::AccountAccess;
-    let mut previous_server = None;
-    for (scope, account) in &cloud.accounts {
-        if !matches!(
-            cloud.access(scope),
-            AccountAccess::Active | AccountAccess::ReauthRequired
-        ) {
-            continue;
-        }
-        let mut workspaces = account
-            .workspaces
-            .iter()
-            .filter(|workspace| {
-                cloud
-                    .workspace_access
-                    .get(&(scope.clone(), workspace.id.clone()))
-                    != Some(&AccountAccess::Sealed)
-            })
-            .peekable();
-        if workspaces.peek().is_none() {
-            continue;
-        }
-        if previous_server != Some(&scope.origin) {
-            let heading = cloud
-                .servers
-                .iter()
-                .find(|entry| entry.base_url == scope.origin.as_str())
-                .filter(|entry| !entry.is_self_hosted)
-                .map_or_else(|| scope.origin.to_string(), |_| "AFFiNE Cloud".to_owned());
-            list = list.child(caption(heading, palette).p(px(6.0)));
-            previous_server = Some(&scope.origin);
-        }
-        if cloud
-            .accounts
-            .keys()
-            .filter(|candidate| candidate.origin == scope.origin)
-            .count()
-            > 1
-        {
-            let label = account
-                .profile
-                .as_ref()
-                .and_then(|profile| profile.email.as_deref())
-                .unwrap_or(&scope.user_id);
-            list = list.child(caption(label.to_owned(), palette).p(px(6.0)));
-        }
-        for workspace in workspaces {
-            let scope = scope.clone();
-            let id = workspace.id.clone();
-            let name = workspace.name.clone();
-            let selected = cloud
-                .binding
-                .as_ref()
-                .is_some_and(|binding| binding.scope == scope && binding.remote_id == id);
-            let shell_id = crate::cloud::cloud_shell_workspace_id(&scope, &id);
-            let avatar = workspace_avatar_for_id(&shell_id, &name, prefs_path, cx);
-            list = list.child(
-                workspace_card(
-                    ui::ElementId::NamedInteger("cloud-workspace".into(), ui::hash(&(&scope, &id))),
-                    &name,
-                    avatar,
-                    palette,
-                )
-                .snapshot(
-                    ui::snap_id!(
-                        "desktop.sidebar.cloud_workspace.{}",
-                        ui::hash(&(&scope, &id))
-                    ),
-                    Some("desktop.sidebar.workspace_menu"),
-                )
-                .flex_shrink(0.0)
-                .when(selected, |el| {
-                    el.child(div().text_color(palette.text_primary).child("✓"))
-                })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if !selected {
-                        this.select_cloud_workspace(scope.clone(), id.clone(), name.clone(), cx);
-                    }
-                    close_drawer(&mut this.state.sidebar, window);
-                    cx.notify();
-                })),
-            );
-        }
-    }
-
-    list = list.child(caption(t.local_workspaces, palette).p(px(6.0)));
-    for (index, workspace) in store
-        .workspaces
-        .iter()
-        .enumerate()
-        .filter(|(_, workspace)| workspace.kind == WorkspaceKind::Local)
-    {
-        let selected = store.active_workspace_idx == index;
-        let avatar = workspace_avatar_for_id(&workspace.id, &workspace.name, prefs_path, cx);
-        list = list.child(
-            workspace_card(
-                (ui::SharedString::from(workspace.id.clone()), 0usize).into(),
-                &workspace.name,
-                avatar,
-                palette,
-            )
-            .snapshot(
-                ui::snap_id!("desktop.sidebar.workspace.{}", workspace.id),
-                Some("desktop.sidebar.workspace_menu"),
-            )
-            .flex_shrink(0.0)
-            .when(selected, |el| {
-                el.child(div().text_color(palette.text_primary).child("✓"))
-            })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if !selected {
-                    this.select_local_workspace(index, false, cx);
-                }
-                close_drawer(&mut this.state.sidebar, window);
-                cx.notify();
-            })),
-        );
-    }
-
-    let footer = div()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .p(px(4.0))
-        .border_t_1()
-        .border_color(palette.border)
-        .child(
-            crate::cloud::view::action_button(
-                "desktop.sidebar.cloud_sign_in",
-                if cloud.active_scope.is_some() {
-                    t.add_account
-                } else {
-                    t.sign_in
-                },
-                palette,
-                false,
-                cloud.busy,
-            )
-            .on_click(cx.listener(|this, _, window, cx| {
-                close_drawer(&mut this.state.sidebar, window);
-                this.open_cloud_sign_in(None, None, String::new(), cx);
-            })),
-        )
-        .child(
-            crate::cloud::view::action_button(
-                "desktop.sidebar.create_workspace",
-                t.new_workspace,
-                palette,
-                false,
-                false,
-            )
-            .on_click(cx.listener(|this, _, window, cx| {
-                let index = this
-                    .state
-                    .store
-                    .append_local_workspace("Local Workspace".to_owned());
-                this.select_local_workspace(index, true, cx);
-                close_drawer(&mut this.state.sidebar, window);
-                cx.notify();
-            })),
-        )
-        .children(cloud.native.then(|| {
-            crate::cloud::view::action_button(
-                "desktop.sidebar.add_server",
-                t.add_server,
-                palette,
-                false,
-                cloud.busy,
-            )
-            .on_click(cx.listener(|this, _, window, cx| {
-                close_drawer(&mut this.state.sidebar, window);
-                this.cloud.dialog = Some(crate::cloud::CloudDialog::AddServer);
-                this.cloud.error = None;
-                cx.notify();
-            }))
-        }))
-        .children(
-            (store.active_workspace().kind == WorkspaceKind::Local && !store.is_readonly_sqlite())
-                .then(|| {
-                    crate::cloud::view::action_button(
-                        "desktop.sidebar.enable_cloud",
-                        t.enable_cloud,
-                        palette,
-                        false,
-                        cloud.busy,
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        close_drawer(&mut this.state.sidebar, window);
-                        this.open_enable_cloud(cx);
-                    }))
-                }),
-        );
-    list = list.child(footer);
-    list
 }
 
 pub(super) fn quick_actions(
@@ -384,6 +169,7 @@ pub(super) fn quick_actions(
             })
             .when(!readonly, |el| {
                 el.on_click(cx.listener(|this, _, _, cx| {
+                    this.cloud.notifications.visible = false;
                     let open = !matches!(this.state.sidebar.popup, Some(Popup::NewDoc));
                     this.state.sidebar.dismiss_popups();
                     this.state.sidebar.popup = open.then_some(Popup::NewDoc);
@@ -394,32 +180,71 @@ pub(super) fn quick_actions(
                 el.child(dropdown(new_doc_menu(t, palette, trigger_bounds, cx)))
             }),
         );
+    let shortcut = if cx.platform_info().is_mac() {
+        "⌘K"
+    } else {
+        "Ctrl+K"
+    };
+    let search_input = div()
+        .id("desktop.sidebar.quick_search")
+        .snapshot("desktop.sidebar.quick_search", Some("desktop.sidebar"))
+        .snapshot_text(t.search)
+        .flex_1()
+        .min_w_0()
+        .h(px(30.0))
+        .px(px(8.0))
+        .gap(px(6.0))
+        .rounded(px(6.0))
+        .bg(palette.bg_surface)
+        .border_1()
+        .border_color(palette.border)
+        .flex()
+        .items_center()
+        .overflow_hidden()
+        .cursor_pointer()
+        .hover(move |s| s.bg(palette.hover_overlay))
+        .child(
+            svg()
+                .data(SEARCH_ICON_SVG)
+                .size(px(16.0))
+                .flex_shrink(0.0)
+                .text_color(palette.text_secondary),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.0))
+                .text_color(palette.text_secondary)
+                .child(t.search),
+        )
+        .child(
+            div()
+                .flex_shrink(0.0)
+                .px(px(4.0))
+                .py(px(1.0))
+                .rounded(px(4.0))
+                .bg(palette.bg_pill)
+                .text_size(px(11.0))
+                .text_color(palette.text_muted)
+                .child(shortcut),
+        )
+        .on_mouse_down(ui::MouseButton::Left, |_, window, _| {
+            window.prevent_default()
+        })
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.cloud.notifications.visible = false;
+            this.state.sidebar.dismiss_popups();
+            this.open_search(window, cx);
+        }));
     div()
         .h(px(36.0))
         .flex_shrink(0.0)
         .flex()
         .items_center()
-        .gap(px(4.0))
-        .child(
-            nav_row(
-                "desktop.sidebar.quick_search",
-                SEARCH_ICON_SVG,
-                t.search,
-                false,
-                palette,
-            )
-            .snapshot("desktop.sidebar.quick_search", Some("desktop.sidebar"))
-            .snapshot_text(t.search)
-            .flex_1()
-            .min_w_0()
-            .on_mouse_down(ui::MouseButton::Left, |_, window, _| {
-                window.prevent_default()
-            })
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.state.sidebar.dismiss_popups();
-                this.open_search(window, cx);
-            })),
-        )
+        .gap(px(6.0))
+        .child(search_input)
         .child(add)
 }
 
@@ -466,7 +291,7 @@ fn new_doc_menu(
     )
 }
 
-fn dropdown(panel: impl IntoElement) -> impl IntoElement {
+pub(super) fn dropdown(panel: impl IntoElement) -> impl IntoElement {
     div()
         .absolute()
         .top(ui::relative(1.0))
@@ -503,7 +328,7 @@ fn button(
 
 pub(super) type PopupTriggerBounds = Rc<Cell<Option<Bounds<Pixels>>>>;
 
-fn trigger_hit_area(bounds: PopupTriggerBounds) -> impl IntoElement {
+pub(super) fn trigger_hit_area(bounds: PopupTriggerBounds) -> impl IntoElement {
     canvas(move |area, _, _| bounds.set(Some(area)), |_, (), _, _| {})
         .absolute()
         .inset_0()
@@ -550,7 +375,9 @@ pub(super) fn popup_panel(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DesktopAppState, register_desktop_fonts, workbench::DesktopShellView};
+    use crate::{
+        DesktopAppState, WorkspaceKind, register_desktop_fonts, workbench::DesktopShellView,
+    };
     use ui::{
         AppContext as _, Application, Bounds, HeadlessPlatform, WindowBounds, WindowOptions, point,
         size,

@@ -19,6 +19,7 @@ mod cloud_fixture;
 mod collab_gallery;
 mod collab_gallery_ports;
 mod settings_gallery;
+mod sidebar_notif_gallery;
 
 use affine_client::remote::RemoteError;
 use affine_desktop::{
@@ -758,6 +759,10 @@ fn main() -> Result<()> {
         "settings-gallery" => settings_gallery::run_settings_gallery(PathBuf::from(
             args.next()
                 .context("settings-gallery needs an output directory")?,
+        )),
+        "sidebar-notif-gallery" => sidebar_notif_gallery::run_sidebar_notif_gallery(PathBuf::from(
+            args.next()
+                .context("sidebar-notif-gallery needs an output directory")?,
         )),
         "stress-sqlite" => {
             let mut db_path: Option<PathBuf> = None;

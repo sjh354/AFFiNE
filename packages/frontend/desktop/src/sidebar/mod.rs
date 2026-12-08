@@ -1,9 +1,9 @@
 //! The workspace controls, navigation tree, and Settings entry of the desktop sidebar.
 
-use std::collections::BTreeSet;
+use std::{cell::Cell, collections::BTreeSet, rc::Rc};
 
 use ui::{
-    App, Context, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    App, Bounds, Context, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
     StatefulInteractiveElement, Styled, ViewElement, Window, div, prelude::FluentBuilder as _, px,
 };
 use ui_tokens::FONT_SANS;
@@ -25,6 +25,7 @@ mod link_picker;
 mod name_input;
 mod new_pages;
 mod tree_menu;
+mod user_info;
 use controls::{quick_actions, workspace_header};
 use link_picker::link_picker;
 use tree_menu::tree_popup;
@@ -32,8 +33,13 @@ use tree_menu::tree_popup;
 pub(crate) use controls::Popup;
 pub(crate) use tree_menu::{TreeMenu, TreeTarget, add_doc_or_folder};
 
-const TREE_TOP: f32 = 146.0;
-const FOOTER_HEIGHT: f32 = 39.0;
+const HEADER_BASE_TOP: f32 = 86.0;
+const NAV_ROW_HEIGHT: f32 = 30.0;
+const NAV_ROW_GAP: f32 = 2.0;
+const HEADER_BOTTOM_PAD: f32 = 6.0;
+/// Fallback vertical offset of the `Notifications` menu row inside the sidebar panel.
+pub(crate) const NOTIFICATIONS_ROW_TOP_OFFSET: f32 =
+    HEADER_BASE_TOP + (NAV_ROW_HEIGHT + NAV_ROW_GAP) * 2.0;
 const DRAWER_BREAKPOINT: f32 = 700.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Ord, PartialOrd, Hash)]
@@ -63,6 +69,7 @@ pub struct SidebarState {
     show_linked_doc_in_sidebar: bool,
     pub(crate) hovered_row: Option<SidebarRowKey>,
     pub(crate) popup: Option<Popup>,
+    pub(crate) notifications_trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 impl Default for SidebarState {
@@ -91,6 +98,7 @@ impl Default for SidebarState {
             show_linked_doc_in_sidebar: true,
             hovered_row: None,
             popup: None,
+            notifications_trigger_bounds: Rc::new(Cell::new(None)),
         }
     }
 }
@@ -141,7 +149,7 @@ impl SidebarState {
     pub(crate) fn popup_takes_escape(&self, cx: &App) -> bool {
         match &self.popup {
             Some(Popup::Tree(tree)) => !tree.composing(cx),
-            Some(Popup::NewDoc | Popup::LinkPicker(_)) => true,
+            Some(Popup::NewDoc | Popup::UserMenu | Popup::LinkPicker(_)) => true,
             None => self.workspace_menu_open,
         }
     }
@@ -165,6 +173,7 @@ pub(crate) fn route_row(
     cx: &Context<DesktopShellView>,
 ) -> ui::Stateful<ui::Div> {
     nav_row(id, icon, label, selected, palette).on_click(cx.listener(move |this, _, window, cx| {
+        this.cloud.notifications.visible = false;
         this.state.navigate_active_pane(route.clone());
         close_drawer(&mut this.state.sidebar, window);
         cx.notify();
@@ -182,7 +191,8 @@ impl DesktopShellView {
     ) -> impl IntoElement + use<> {
         let scroll = self.state.sidebar.scroll_y;
         let previous_rows = self.sidebar_rows.row_count();
-        let t = crate::i18n::workbench(&self.state.display_language);
+        let language = self.state.display_language.as_str();
+        let t = crate::i18n::workbench(language);
         let switch = !self.tab_strip_has_sidebar_switch();
         let readonly = self.is_workspace_readonly();
         let prefs_path = self.state.prefs_path.as_deref();
@@ -197,7 +207,7 @@ impl DesktopShellView {
             prefs_path,
             (rows, &self.dnd),
             active_route,
-            t,
+            (t, language),
             width,
             height,
             palette,
@@ -216,7 +226,7 @@ impl DesktopShellView {
                 prefs_path,
                 (rows, &self.dnd),
                 active_route,
-                t,
+                (t, language),
                 width,
                 height,
                 palette,
@@ -236,13 +246,22 @@ pub(crate) fn render_sidebar(
     prefs_path: Option<&std::path::Path>,
     (rows, dnd): (&mut SidebarRowIndex, &crate::dnd::DndState),
     active_route: &DesktopRoute,
-    t: &'static WorkbenchStrings,
+    (t, language): (&'static WorkbenchStrings, &str),
     width: f32,
     viewport_height: f32,
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
 ) -> impl IntoElement + use<> {
-    let tree_height = (viewport_height - TREE_TOP - FOOTER_HEIGHT - 1.0).max(0.0);
+    let show_notifications = cloud.notifications.available();
+    if !show_notifications {
+        sidebar.notifications_trigger_bounds.set(None);
+    }
+    let nav_count = if show_notifications { 4 } else { 3 };
+    let header_height = HEADER_BASE_TOP
+        + nav_count as f32 * NAV_ROW_HEIGHT
+        + (nav_count - 1) as f32 * NAV_ROW_GAP
+        + HEADER_BOTTOM_PAD;
+    let tree_height = (viewport_height - header_height - 1.0).max(0.0);
     let tree = render_tree_rows(
         rows,
         sidebar,
@@ -261,34 +280,75 @@ pub(crate) fn render_sidebar(
             .is_some_and(|doc| doc.meta.journal_date.is_some()),
         _ => false,
     };
-    let routes = [
-        (
-            DesktopRoute::AllDocs,
-            ui_tokens::icons::ALL_DOCS.svg.as_bytes(),
-            matches!(active_route, DesktopRoute::AllDocs),
-        ),
-        (DesktopRoute::Journals, JOURNAL_ICON_SVG, journal_selected),
-    ];
+    let all_docs_row = route_row(
+        "desktop.sidebar.all_docs",
+        ui_tokens::icons::ALL_DOCS.svg.as_bytes(),
+        t.all_docs,
+        DesktopRoute::AllDocs,
+        matches!(active_route, DesktopRoute::AllDocs),
+        palette,
+        cx,
+    )
+    .snapshot("desktop.sidebar.all_docs", Some("desktop.sidebar"))
+    .snapshot_text(t.all_docs);
+    let journals_row = route_row(
+        "desktop.sidebar.journals",
+        JOURNAL_ICON_SVG,
+        t.journals,
+        DesktopRoute::Journals,
+        journal_selected,
+        palette,
+        cx,
+    )
+    .snapshot("desktop.sidebar.journals", Some("desktop.sidebar"))
+    .snapshot_text(t.journals);
+    let notifications_row = crate::views_extra::notifications::sidebar_row(
+        cloud,
+        Rc::clone(&sidebar.notifications_trigger_bounds),
+        language,
+        palette,
+        cx,
+    );
+    let settings_row = nav_row(
+        "desktop.sidebar.settings",
+        SETTINGS_ICON_SVG,
+        t.settings,
+        false,
+        palette,
+    )
+    .snapshot("desktop.sidebar.settings", Some("desktop.sidebar"))
+    .snapshot_text(t.settings)
+    .on_mouse_down(ui::MouseButton::Left, |_, window, _| {
+        window.prevent_default()
+    })
+    .on_click(cx.listener(|this, _, window, cx| {
+        this.cloud.notifications.visible = false;
+        this.state.sidebar.dismiss_popups();
+        this.open_settings(window, cx);
+    }));
+    let nav_items = div()
+        .flex()
+        .flex_col()
+        .gap(px(NAV_ROW_GAP))
+        .mt(px(4.0))
+        .child(all_docs_row)
+        .child(journals_row)
+        .children(notifications_row)
+        // Reserved slot for future contributed navigation entries above Settings.
+        .child(settings_row);
     let header = div()
         .flex()
         .flex_col()
-        .h(px(TREE_TOP))
+        .h(px(header_height))
         .flex_shrink(0.0)
         .px(px(8.0))
         .pt(px(8.0))
+        .pb(px(HEADER_BOTTOM_PAD))
         .child(workspace_header(
-            sidebar, switch, store, cloud, prefs_path, t, palette, cx,
+            sidebar, switch, store, cloud, prefs_path, t, language, palette, cx,
         ))
         .child(quick_actions(sidebar, readonly, t, palette, cx))
-        .children(routes.map(|(route, icon, selected)| {
-            let (id, label) = match route {
-                DesktopRoute::AllDocs => ("desktop.sidebar.all_docs", t.all_docs),
-                _ => ("desktop.sidebar.journals", t.journals),
-            };
-            route_row(id, icon, label, route, selected, palette, cx)
-                .snapshot(id, Some("desktop.sidebar"))
-                .snapshot_text(label)
-        }));
+        .child(nav_items);
     let (scroll, max_scroll) = (sidebar.scroll_y, rows.max_scroll());
     let thumb_height = (tree_height * tree_height / (tree_height + max_scroll)).max(16.0);
     let body = div()
@@ -331,30 +391,6 @@ pub(crate) fn render_sidebar(
                     .bg(palette.border_strong),
             )
         });
-    let footer = nav_row(
-        "desktop.sidebar.settings",
-        SETTINGS_ICON_SVG,
-        t.settings,
-        false,
-        palette,
-    )
-    .snapshot("desktop.sidebar.settings", Some("desktop.sidebar"))
-    .snapshot_text(t.settings)
-    .on_mouse_down(ui::MouseButton::Left, |_, window, _| {
-        window.prevent_default()
-    })
-    .on_click(cx.listener(|this, _, window, cx| {
-        this.state.sidebar.dismiss_popups();
-        this.open_settings(window, cx);
-    }));
-    let footer = div()
-        .h(px(FOOTER_HEIGHT))
-        .flex_shrink(0.0)
-        .border_t_1()
-        .border_color(palette.border)
-        .px(px(6.0))
-        .py(px(4.0))
-        .child(footer);
     let panel = div()
         .id("desktop.sidebar")
         .snapshot("desktop.sidebar", Some("desktop.shell.root"))
@@ -370,7 +406,6 @@ pub(crate) fn render_sidebar(
         .flex_col()
         .child(header)
         .child(body)
-        .child(footer)
         .children(tree_popup(sidebar, readonly, t, palette, cx))
         .children(link_picker(sidebar, store, t, palette, cx));
     ViewElement::new(SidebarPanel { width, panel })

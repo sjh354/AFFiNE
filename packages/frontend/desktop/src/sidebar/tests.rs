@@ -1596,7 +1596,8 @@ mod others_and_footer {
             app.click("desktop.sidebar.new_doc_options");
 
             // Scroll to bottom with Others expanded: Import sits directly below Trash, with >= 8px
-            // bottom clearance above the 1px Settings divider bar.
+            // bottom clearance inside the scrollable tree, while Settings lives in the top menu
+            // right below Journals (signed out).
             app.shell(|view, _, cx| {
                 view.state
                     .sidebar
@@ -1611,8 +1612,9 @@ mod others_and_footer {
                 let elements = &window.frame_snapshot().elements;
                 let trash = elements["desktop.sidebar.trash"].bounds;
                 let import = elements["desktop.sidebar.import"].bounds;
+                let all_docs = elements["desktop.sidebar.all_docs"].bounds;
+                let journals = elements["desktop.sidebar.journals"].bounds;
                 let settings = elements["desktop.sidebar.settings"].bounds;
-                let sidebar = elements["desktop.sidebar"].bounds;
                 let scroll = elements["desktop.sidebar.scroll"].bounds;
                 for row in [trash, import] {
                     assert!(
@@ -1622,8 +1624,11 @@ mod others_and_footer {
                 }
                 assert!(import.y > trash.y);
                 assert_eq!(import.y, trash.y + trash.height + 2.0);
-                assert!(import.y + import.height <= settings.y - 5.0 - 8.0 + 0.5);
-                assert!(settings.y - (sidebar.y + sidebar.height - 39.0) >= 4.5);
+                assert!(import.y + import.height <= scroll.bottom() - 8.0 + 0.5);
+                assert!(journals.y > all_docs.y);
+                assert!(settings.y > journals.y);
+                assert!(settings.bottom() <= scroll.y);
+                assert!(!elements.contains_key("desktop.notifications.trigger"));
             });
 
             // Clicking Import in Others opens the Import dialog (and closes narrow drawer).
@@ -1801,6 +1806,188 @@ mod others_and_footer {
             assert_eq!(
                 view.state().store.doc_icon(&doc_id),
                 Some(ExplorerIconData::emoji("🚀"))
+            );
+        });
+    }
+
+    #[test]
+    fn sidebar_top_order_and_user_info_match_v027_layout() {
+        use affine_client::{
+            AccountAccess,
+            remote::{
+                AccountProfile, Notification, NotificationDocMode, NotificationKind,
+                NotificationLevel, NotificationTarget, NotificationsPort, Page, PageQuery,
+                RemoteFuture,
+            },
+        };
+        use affine_store::AccountScope;
+
+        struct StubNotifications(Vec<Notification>);
+        impl NotificationsPort for StubNotifications {
+            fn list_notifications<'a>(
+                &'a mut self,
+                _: &'a AccountScope,
+                _: &'a PageQuery,
+            ) -> RemoteFuture<'a, Page<Notification>> {
+                let items = self.0.clone();
+                Box::pin(async move {
+                    let total_count = items.len() as u32;
+                    Ok(Page {
+                        items,
+                        start_cursor: None,
+                        end_cursor: None,
+                        has_next_page: false,
+                        total_count,
+                    })
+                })
+            }
+            fn read_notification<'a>(
+                &'a mut self,
+                _: &'a AccountScope,
+                _: &'a str,
+            ) -> RemoteFuture<'a, bool> {
+                Box::pin(async { Ok(true) })
+            }
+            fn read_all_notifications<'a>(
+                &'a mut self,
+                _: &'a AccountScope,
+            ) -> RemoteFuture<'a, bool> {
+                Box::pin(async { Ok(true) })
+            }
+        }
+
+        let app = TestShell::at_width(1280, true);
+        // Signed-out layout: WorkspaceSwitcher + UserInfo on top row, Search below,
+        // then All docs -> Journals -> Settings (no Notifications).
+        app.shell(|_, window, _| {
+            let elements = &window.frame_snapshot().elements;
+            let ws = elements["desktop.sidebar.workspace_switcher"].bounds;
+            let user = elements["sidebar-user-info"].bounds;
+            let search = elements["desktop.sidebar.quick_search"].bounds;
+            let all_docs = elements["desktop.sidebar.all_docs"].bounds;
+            let journals = elements["desktop.sidebar.journals"].bounds;
+            let settings = elements["desktop.sidebar.settings"].bounds;
+            let scroll = elements["desktop.sidebar.scroll"].bounds;
+            assert!(user.x >= ws.right() - 0.5);
+            assert!((user.y - ws.y).abs() <= 4.0);
+            assert!(search.y >= ws.bottom());
+            assert!(all_docs.y >= search.bottom());
+            assert!(journals.y > all_docs.y);
+            assert!(settings.y > journals.y);
+            assert!(settings.bottom() <= scroll.y);
+            assert!(!elements.contains_key("desktop.notifications.trigger"));
+        });
+
+        // Signed-in layout with notifications port: Notifications sits between Journals and Settings,
+        // and clicking it opens the popover anchored right of the sidebar aligned with the trigger.
+        let scope = AccountScope {
+            origin: "https://app.affine.pro".parse().expect("origin"),
+            user_id: "lin".to_owned(),
+        };
+        app.shell(|view, _, cx| {
+            view.cloud.active_scope = Some(scope.clone());
+            view.cloud
+                .access
+                .insert(scope.clone(), AccountAccess::Active);
+            view.cloud
+                .accounts
+                .entry(scope.clone())
+                .or_default()
+                .profile = Some(AccountProfile {
+                id: "lin".to_owned(),
+                email: Some("lin@example.com".to_owned()),
+                name: Some("Lin Chen".to_owned()),
+                avatar_url: None,
+            });
+            view.attach_collab_ports(
+                crate::cloud::DesktopCollabPorts {
+                    notifications: Some(Box::new(StubNotifications(vec![Notification {
+                        id: "n-1".to_owned(),
+                        kind: NotificationKind::Mention,
+                        level: NotificationLevel::Default,
+                        read: false,
+                        created_at_ms: 1_765_000_000_000,
+                        updated_at_ms: 1_765_000_000_000,
+                        target: NotificationTarget {
+                            workspace_id: Some("ws-1".to_owned()),
+                            workspace_name: Some("Product Design".to_owned()),
+                            doc_id: Some("doc-1".to_owned()),
+                            doc_title: Some("Release Spec".to_owned()),
+                            doc_mode: Some(NotificationDocMode::Page),
+                            ..Default::default()
+                        },
+                    }]))),
+                    ..Default::default()
+                },
+                cx,
+            );
+            cx.notify();
+        });
+        app.frame();
+        app.platform.run_until_parked();
+        app.frame();
+        app.shell(|_, window, _| {
+            let elements = &window.frame_snapshot().elements;
+            let all_docs = elements["desktop.sidebar.all_docs"].bounds;
+            let journals = elements["desktop.sidebar.journals"].bounds;
+            let notif = elements["desktop.notifications.trigger"].bounds;
+            let settings = elements["desktop.sidebar.settings"].bounds;
+            let scroll = elements["desktop.sidebar.scroll"].bounds;
+            assert!(all_docs.y < journals.y);
+            assert!(journals.y < notif.y);
+            assert!(notif.y < settings.y);
+            assert!(settings.bottom() <= scroll.y);
+        });
+
+        app.click("desktop.notifications.trigger");
+        app.platform.run_until_parked();
+        app.frame();
+        app.shell(|_, window, _| {
+            let snap = window.frame_snapshot();
+            let sidebar = snap.elements["desktop.sidebar"].bounds;
+            let trigger = snap.elements["desktop.notifications.trigger"].bounds;
+            let popover = snap.elements["desktop.notifications"].bounds;
+            assert!(
+                popover.x >= sidebar.right() + 7.5,
+                "popover {popover:?} must anchor right of sidebar {sidebar:?}"
+            );
+            assert!(
+                (popover.y - trigger.y).abs() <= 2.0,
+                "popover {popover:?} must align vertically with trigger {trigger:?}"
+            );
+            assert!(
+                snap.elements
+                    .contains_key("desktop.notifications.entry.n-1")
+            );
+            let violations = ui::audit_frame_snapshot(snap);
+            assert!(violations.is_empty(), "{violations:?}");
+        });
+
+        app.key("escape");
+        app.shell(|_, window, _| {
+            assert!(
+                !window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key("desktop.notifications")
+            );
+        });
+
+        // Clicking signed-in UserInfo avatar opens the account menu and Escape closes it.
+        app.click("sidebar-user-info");
+        app.shell(|_, window, _| {
+            let snap = window.frame_snapshot();
+            assert!(snap.elements.contains_key("sidebar-user-menu"));
+            let violations = ui::audit_frame_snapshot(snap);
+            assert!(violations.is_empty(), "{violations:?}");
+        });
+        app.key("escape");
+        app.shell(|_, window, _| {
+            assert!(
+                !window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key("sidebar-user-menu")
             );
         });
     }

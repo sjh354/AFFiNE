@@ -601,9 +601,6 @@ impl Render for DesktopShellView {
                 .flex()
                 .flex_col()
                 .bg(palette.bg_sidebar)
-                .children(crate::views_extra::notifications::trigger(
-                    self, palette, cx,
-                ))
                 .child(div().flex_1().min_h_0().w_full().child(panel));
             body = body.child(sidebar);
         }
