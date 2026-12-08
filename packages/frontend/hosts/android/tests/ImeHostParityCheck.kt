@@ -51,6 +51,7 @@ import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import javax.net.ssl.SSLSocketFactory
 
 private fun checkEq(actual: Any?, expected: Any?, label: String) {
   if (actual != expected) {
@@ -71,6 +72,8 @@ private fun withHost(block: (InputConnection, AffineImeController) -> Unit) {
 }
 
 private fun websocketUpgradeChecks() {
+  // Warm up default JSSE/truststore initialization before timing the 1s wss handshake check.
+  SSLSocketFactory.getDefault().createSocket().use {}
   for ((scheme, cancel) in listOf("ws" to false, "wss" to false, "ws" to true)) {
     ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
       val connected = CountDownLatch(1)
