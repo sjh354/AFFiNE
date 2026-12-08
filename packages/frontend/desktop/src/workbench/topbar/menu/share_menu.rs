@@ -57,7 +57,10 @@ pub(super) fn render(
 
     let mut card = div()
         .id("desktop.header.share")
-        .snapshot("desktop.header.share", Some("desktop.shell.root"))
+        .snapshot(
+            ui::snap_id!("desktop.header.share"),
+            Some("desktop.shell.root"),
+        )
         .track_focus(&shell.header_focus)
         .absolute()
         .left(px(left))
@@ -333,7 +336,7 @@ fn render_local_guidance_card(
     let mut enable_btn = div()
         .id("desktop.header.share.enable_cloud")
         .snapshot(
-            "desktop.header.share.enable_cloud",
+            ui::snap_id!("desktop.header.share.enable_cloud"),
             Some("desktop.header.share.local_card"),
         )
         .snapshot_text(ls.enable_cloud)
@@ -383,7 +386,7 @@ fn render_local_guidance_card(
     div()
         .id("desktop.header.share.local_card")
         .snapshot(
-            "desktop.header.share.local_card",
+            ui::snap_id!("desktop.header.share.local_card"),
             Some("desktop.header.share"),
         )
         .w_full()
@@ -408,7 +411,7 @@ fn render_local_guidance_card(
                     div()
                         .id("desktop.header.share.enable_cloud_desc")
                         .snapshot(
-                            "desktop.header.share.enable_cloud_desc",
+                            ui::snap_id!("desktop.header.share.enable_cloud_desc"),
                             Some("desktop.header.share.local_card"),
                         )
                         .snapshot_text(ls.local_cloud_description)
@@ -423,7 +426,7 @@ fn render_local_guidance_card(
             div()
                 .id("desktop.header.share.local_graphic")
                 .snapshot(
-                    "desktop.header.share.local_graphic",
+                    ui::snap_id!("desktop.header.share.local_graphic"),
                     Some("desktop.header.share.local_card"),
                 )
                 .w(px(72.0))
@@ -451,7 +454,7 @@ fn render_server_picker(
     let mut list = div()
         .id("desktop.header.share.local_card")
         .snapshot(
-            "desktop.header.share.local_card",
+            ui::snap_id!("desktop.header.share.local_card"),
             Some("desktop.header.share"),
         )
         .w_full()
@@ -465,7 +468,7 @@ fn render_server_picker(
             div()
                 .id("desktop.header.share.server_picker_title")
                 .snapshot(
-                    "desktop.header.share.server_picker_title",
+                    ui::snap_id!("desktop.header.share.server_picker_title"),
                     Some("desktop.header.share.local_card"),
                 )
                 .snapshot_text(ls.choose_server)

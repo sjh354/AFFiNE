@@ -31,7 +31,7 @@ pub(super) fn render_publish_to_web_section(
         return Some(
             div()
                 .snapshot(
-                    "desktop.header.share.publish_loading",
+                    ui::snap_id!("desktop.header.share.publish_loading"),
                     Some("desktop.header.share"),
                 )
                 .p(px(12.0))
@@ -87,7 +87,7 @@ pub(super) fn render_publish_to_web_section(
 
     let mut panel = div()
         .snapshot(
-            "desktop.header.share.publish_section",
+            ui::snap_id!("desktop.header.share.publish_section"),
             Some("desktop.header.share"),
         )
         .w_full()
@@ -212,7 +212,7 @@ pub(super) fn render_publish_to_web_section(
                     div()
                         .id("desktop.header.share.public_url")
                         .snapshot(
-                            "desktop.header.share.public_url",
+                            ui::snap_id!("desktop.header.share.public_url"),
                             Some("desktop.header.share"),
                         )
                         .snapshot_text(url.clone())
@@ -236,7 +236,7 @@ pub(super) fn render_publish_to_web_section(
             div()
                 .id("desktop.header.share.publish_error")
                 .snapshot(
-                    "desktop.header.share.publish_error",
+                    ui::snap_id!("desktop.header.share.publish_error"),
                     Some("desktop.header.share"),
                 )
                 .snapshot_text(err.clone())

@@ -56,7 +56,10 @@ pub(super) fn render(
 ) -> AnyElement {
     let mut card = div()
         .id("desktop.header.import")
-        .snapshot("desktop.header.import", Some("desktop.shell.root"))
+        .snapshot(
+            ui::snap_id!("desktop.header.import"),
+            Some("desktop.shell.root"),
+        )
         .track_focus(&shell.header_focus)
         .w(px((width - 32.0).clamp(0.0, 480.0)))
         .flex()

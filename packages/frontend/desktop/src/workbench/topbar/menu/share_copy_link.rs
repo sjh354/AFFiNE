@@ -79,7 +79,7 @@ pub(super) fn render_split_button(
     let main_btn = div()
         .id("desktop.header.share.copy")
         .snapshot(
-            "desktop.header.share.copy",
+            ui::snap_id!("desktop.header.share.copy"),
             Some("desktop.header.share.copy_group"),
         )
         .snapshot_text(copy_label)
@@ -114,7 +114,7 @@ pub(super) fn render_split_button(
     let chevron_btn = div()
         .id("desktop.header.share.modes")
         .snapshot(
-            "desktop.header.share.modes",
+            ui::snap_id!("desktop.header.share.modes"),
             Some("desktop.header.share.copy_group"),
         )
         .relative()
@@ -157,7 +157,7 @@ pub(super) fn render_split_button(
     div()
         .id("desktop.header.share.copy_group")
         .snapshot(
-            "desktop.header.share.copy_group",
+            ui::snap_id!("desktop.header.share.copy_group"),
             Some("desktop.header.share"),
         )
         .relative()
@@ -248,7 +248,10 @@ pub(super) fn render_dropdown(
 
     div()
         .id("desktop.header.share.menu")
-        .snapshot("desktop.header.share.menu", Some("desktop.shell.root"))
+        .snapshot(
+            ui::snap_id!("desktop.header.share.menu"),
+            Some("desktop.shell.root"),
+        )
         .absolute()
         .left(px(left))
         .top(px(top))

@@ -499,7 +499,10 @@ pub(in crate::workbench) fn render_header_overlay(
         let left = (right - menu_width).clamp(8.0, (width - menu_width - 8.0).max(8.0));
         let mut menu = div()
             .id("desktop.header.menu")
-            .snapshot("desktop.header.menu", Some("desktop.shell.root"))
+            .snapshot(
+                ui::snap_id!("desktop.header.menu"),
+                Some("desktop.shell.root"),
+            )
             .track_focus(&shell.header_focus)
             .absolute()
             .left(px(left))
@@ -639,7 +642,10 @@ pub(in crate::workbench) fn render_header_overlay(
         ));
     let mut card = div()
         .id("desktop.header.dialog")
-        .snapshot("desktop.header.dialog", Some("desktop.shell.root"))
+        .snapshot(
+            ui::snap_id!("desktop.header.dialog"),
+            Some("desktop.shell.root"),
+        )
         .snapshot_text(page_info_title)
         .track_focus(&shell.header_focus)
         .w(px((width - 32.0).clamp(0.0, 504.0)))

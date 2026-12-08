@@ -296,7 +296,7 @@ impl RenderOnce for FramePanel {
             .child(
                 div()
                     .id(PRESENT_ID)
-                    .snapshot(PRESENT_ID, Some("desktop.inspector"))
+                    .snapshot(ui::snap_id!("{PRESENT_ID}"), Some("desktop.inspector"))
                     .tab_stop(true)
                     .cursor_pointer()
                     .flex()
@@ -338,7 +338,7 @@ impl RenderOnce for FramePanel {
         let body = if state.read(app).frames.is_empty() {
             div()
                 .id(EMPTY_ID)
-                .snapshot(EMPTY_ID, Some("desktop.inspector"))
+                .snapshot(ui::snap_id!("{EMPTY_ID}"), Some("desktop.inspector"))
                 .snapshot_text(EMPTY_TEXT)
                 .flex()
                 .flex_col()
@@ -454,7 +454,7 @@ fn frame_list(
     reorder
         .container(div())
         .id(LIST_ID)
-        .snapshot(LIST_ID, Some("desktop.inspector"))
+        .snapshot(ui::snap_id!("{LIST_ID}"), Some("desktop.inspector"))
         .snapshot_scroll_range(
             ui::point(px(0.0), px(offset)),
             ui::point(px(0.0), px((total_height - viewport).max(0.0))),
@@ -598,7 +598,7 @@ fn frame_card(
         label.into_any_element()
     };
     super::max_width(div(), px(284.0))
-        .id(SharedString::from(format!("frame-item-{id}")))
+        .id(("frame-item", ui::hash(&id)))
         .snapshot(key, Some(LIST_ID))
         .snapshot_text(title.clone())
         .on_click(|_, _, app| app.stop_propagation())

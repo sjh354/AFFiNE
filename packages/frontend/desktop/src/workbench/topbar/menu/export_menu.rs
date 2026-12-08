@@ -175,7 +175,10 @@ pub(super) fn submenu(
         .clamp(8.0, (height - 19.0 - rows * 32.0).max(8.0));
     let mut panel = div()
         .id("desktop.header.export")
-        .snapshot("desktop.header.export", Some("desktop.shell.root"))
+        .snapshot(
+            ui::snap_id!("desktop.header.export"),
+            Some("desktop.shell.root"),
+        )
         .absolute()
         .left(px(left))
         .top(px(top))
@@ -244,7 +247,7 @@ impl RenderOnce for ShareTabs {
                     let tab_shell = self.shell.downgrade();
                     div()
                         .id(id)
-                        .snapshot(id, Some("desktop.header.share"))
+                        .snapshot(ui::snap_id!("{id}"), Some("desktop.header.share"))
                         .snapshot_text(label)
                         .h_full()
                         .px(px(4.0))
@@ -329,7 +332,7 @@ impl RenderOnce for ExportDescription {
         div()
             .id("desktop.header.share.export_desc")
             .snapshot(
-                "desktop.header.share.export_desc",
+                ui::snap_id!("desktop.header.share.export_desc"),
                 Some("desktop.header.share"),
             )
             .snapshot_text(strings.share_via_export_desc)
@@ -355,7 +358,7 @@ fn scroll_rows(
     scroll
         .viewport(rows, cx.entity_id())
         .id(id)
-        .snapshot(id, None)
+        .snapshot(ui::snap_id!("{id}"), None)
         .flex_1()
 }
 
@@ -401,7 +404,7 @@ impl RenderOnce for ExportRows {
                         div()
                             .id("desktop.header.share.print_desc")
                             .snapshot(
-                                "desktop.header.share.print_desc",
+                                ui::snap_id!("desktop.header.share.print_desc"),
                                 Some("desktop.header.share.export_scroll"),
                             )
                             .snapshot_text(strings.share_via_print_desc)

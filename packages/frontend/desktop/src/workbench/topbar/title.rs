@@ -234,7 +234,7 @@ impl Render for TitleInput {
         div()
             .id("desktop.topbar.title_input")
             .snapshot(
-                "desktop.topbar.title_input",
+                ui::snap_id!("desktop.topbar.title_input"),
                 Some("desktop.workbench.topbar"),
             )
             .snapshot_focused(self.focus.is_focused(window))

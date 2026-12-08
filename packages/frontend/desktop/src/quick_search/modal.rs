@@ -162,10 +162,11 @@ impl RenderOnce for QuickSearchModal {
                     )
                 }
                 QuickSearchItem::Block { hit, title } => {
-                    let id = format!("{}.{}", hit.doc_id, hit.block_id);
+                    let mut hasher = DefaultHasher::new();
+                    (&hit.doc_id, &hit.block_id).hash(&mut hasher);
                     (
-                        ElementId::from(ui::SharedString::from(format!("quick-search-block-{id}"))),
-                        ui::snap_id!("desktop.qs.block.{id}"),
+                        ElementId::from(("quick-search-block", hasher.finish())),
+                        ui::snap_id!("desktop.qs.block.{}.{}", hit.doc_id, hit.block_id),
                         Leading::Svg(DOC_ICON_SVG),
                         if title.is_empty() {
                             t.untitled.into()
@@ -355,7 +356,7 @@ impl RenderOnce for QuickSearchModal {
         let tag_filter_mode = qs.tag_filter_mode;
         let input = div()
             .id("desktop.qs.input")
-            .snapshot("desktop.qs.input", Some("desktop.qs.modal"))
+            .snapshot(ui::snap_id!("desktop.qs.input"), Some("desktop.qs.modal"))
             .snapshot_text(qs.query.clone())
             .snapshot_focused(true)
             .track_focus(&focus)
@@ -374,7 +375,10 @@ impl RenderOnce for QuickSearchModal {
             .children(tag_filter_mode.then(|| {
                 div()
                     .id("desktop.qs.tag_pill")
-                    .snapshot("desktop.qs.tag_pill", Some("desktop.qs.input"))
+                    .snapshot(
+                        ui::snap_id!("desktop.qs.tag_pill"),
+                        Some("desktop.qs.input"),
+                    )
                     .flex_shrink(0.0)
                     .flex()
                     .items_center()
@@ -460,7 +464,10 @@ impl RenderOnce for QuickSearchModal {
             .child(
                 div()
                     .id("desktop.qs.backdrop")
-                    .snapshot("desktop.qs.backdrop", Some("desktop.shell.root"))
+                    .snapshot(
+                        ui::snap_id!("desktop.qs.backdrop"),
+                        Some("desktop.shell.root"),
+                    )
                     .absolute()
                     .inset_0()
                     .occlude()
@@ -472,7 +479,7 @@ impl RenderOnce for QuickSearchModal {
             .child(
                 div()
                     .id("desktop.qs.modal")
-                    .snapshot("desktop.qs.modal", Some("desktop.shell.root"))
+                    .snapshot(ui::snap_id!("desktop.qs.modal"), Some("desktop.shell.root"))
                     .w(px(width))
                     .flex()
                     .flex_col()

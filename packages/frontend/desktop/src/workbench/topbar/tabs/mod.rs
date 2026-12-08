@@ -76,7 +76,7 @@ fn render_strip(
     let mut previous = None;
     let mut strip = div()
         .id("desktop.app_tabs")
-        .snapshot("desktop.app_tabs", Some("desktop.shell.root"))
+        .snapshot(ui::snap_id!("desktop.app_tabs"), Some("desktop.shell.root"))
         .h(px(APP_TABS_HEIGHT))
         .flex_shrink(0.0)
         .w_full()
@@ -255,7 +255,7 @@ impl DesktopShellView {
 fn window_drag_region(id: &'static str) -> Stateful<ui::Div> {
     div()
         .id(id)
-        .snapshot(id, Some("desktop.app_tabs"))
+        .snapshot(ui::snap_id!("{id}"), Some("desktop.app_tabs"))
         .h_full()
         .flex_shrink(0.0)
         .on_mouse_down(MouseButton::Left, |event, window, app| {

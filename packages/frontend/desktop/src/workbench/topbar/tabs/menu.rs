@@ -147,7 +147,10 @@ pub(super) fn render_tab_menu(
     let shell_entity = cx.entity();
     let mut panel = div()
         .id("desktop.app_tabs.menu")
-        .snapshot("desktop.app_tabs.menu", Some("desktop.shell.root"))
+        .snapshot(
+            ui::snap_id!("desktop.app_tabs.menu"),
+            Some("desktop.shell.root"),
+        )
         .track_focus(&focus)
         .absolute()
         .left(px(f32::from(position.x)
@@ -233,7 +236,10 @@ pub(super) fn render_tab_menu(
                     .child(
                         div()
                             .id("desktop.app_tabs.menu.dismiss")
-                            .snapshot("desktop.app_tabs.menu.dismiss", Some("desktop.shell.root"))
+                            .snapshot(
+                                ui::snap_id!("desktop.app_tabs.menu.dismiss"),
+                                Some("desktop.shell.root"),
+                            )
                             .absolute()
                             .inset_0()
                             .occlude()
