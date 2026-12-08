@@ -286,3 +286,74 @@ forward! {
     workspace_license(scope: &'a AccountScope, workspace_id: &'a str) -> Option<WorkspaceLicense>;
     selfhost_customer_portal_url(scope: &'a AccountScope, workspace_id: &'a str) -> String;
 }
+
+fn record_license_session_notice<T>(
+    notices: &SessionNotices,
+    scope: &AccountScope,
+    result: &LicenseMutationResult<T>,
+) {
+    if let Err(LicenseMutationError::Remote(
+        error @ (RemoteError::SessionExpired | RemoteError::AccountDeleted),
+    )) = result
+    {
+        notices
+            .borrow_mut()
+            .push((scope.clone(), None, error.clone()));
+    }
+}
+
+impl LicensePort for CookiePorts {
+    fn activate_workspace_license<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        workspace_id: &'a str,
+        license_key: &'a str,
+    ) -> LicenseMutationFuture<'a, WorkspaceLicense> {
+        self.prepare(Some(scope));
+        let notices = self.notices.clone();
+        let result = self
+            .adapter
+            .activate_workspace_license(scope, workspace_id, license_key);
+        Box::pin(async move {
+            let result = result.await;
+            record_license_session_notice(&notices, scope, &result);
+            result
+        })
+    }
+
+    fn install_workspace_license<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        workspace_id: &'a str,
+        filename: &'a str,
+        license_bytes: &'a [u8],
+    ) -> LicenseMutationFuture<'a, WorkspaceLicense> {
+        self.prepare(Some(scope));
+        let notices = self.notices.clone();
+        let result =
+            self.adapter
+                .install_workspace_license(scope, workspace_id, filename, license_bytes);
+        Box::pin(async move {
+            let result = result.await;
+            record_license_session_notice(&notices, scope, &result);
+            result
+        })
+    }
+
+    fn deactivate_workspace_license<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        workspace_id: &'a str,
+    ) -> LicenseMutationFuture<'a, ()> {
+        self.prepare(Some(scope));
+        let notices = self.notices.clone();
+        let result = self
+            .adapter
+            .deactivate_workspace_license(scope, workspace_id);
+        Box::pin(async move {
+            let result = result.await;
+            record_license_session_notice(&notices, scope, &result);
+            result
+        })
+    }
+}

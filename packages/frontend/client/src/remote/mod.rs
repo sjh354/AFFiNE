@@ -10,6 +10,7 @@ mod comments;
 mod document;
 mod error;
 mod history;
+mod license;
 mod members;
 mod notifications;
 mod opaque;
@@ -52,6 +53,11 @@ pub use comments::{
 pub use document::{DocumentPeer, PeerInput, PeerTransportAction, PushUpdate};
 pub use error::RemoteError;
 pub use history::{DocHistoryEntry, DocHistoryPage, DocHistoryPort, DocHistorySnapshot};
+pub use license::{
+    DEFAULT_LICENSE_FILENAME, LicenseMutationError, LicenseMutationFuture, LicenseMutationResult,
+    LicensePort, MAX_LICENSE_FILE_BYTES, sanitize_license_filename, validate_license_file,
+    validate_license_key, validate_workspace_id,
+};
 pub use members::{
     AcceptInviteOutcome, InviteConfirmationReason, InviteEntryStatus, InviteLinkInfo,
     InviteLinkTtl, InviteOutcome, InvitePreview, InviteToken, MemberActionPermissions,

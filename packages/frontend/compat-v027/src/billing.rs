@@ -60,7 +60,7 @@ struct WireInvoice {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct WireLicense {
+pub(crate) struct WireLicense {
     expired_at: Option<String>,
     installed_at: String,
     quantity: i64,
@@ -195,7 +195,7 @@ fn decode_invoices(
     Ok(InvoicePage { total_count, items })
 }
 
-fn decode_license(wire: WireLicense) -> RemoteResult<WorkspaceLicense> {
+pub(crate) fn decode_license(wire: WireLicense) -> RemoteResult<WorkspaceLicense> {
     Ok(WorkspaceLicense {
         quantity: u32::try_from(wire.quantity)
             .map_err(|_| protocol("Invalid license seat quantity"))?,

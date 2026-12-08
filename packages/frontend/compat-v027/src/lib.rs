@@ -10,6 +10,7 @@ pub mod client_auth;
 mod comments;
 mod history;
 pub mod http;
+mod license;
 mod members;
 pub mod migration;
 mod notifications;
