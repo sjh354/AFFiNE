@@ -44,7 +44,9 @@ pub(super) struct BackupPanelState {
     restoring_id: Option<String>,
     deleting_id: Option<String>,
     page: usize,
-    request: u64,
+    list_request: u64,
+    mutation_request: u64,
+    visit: Option<WeakEntity<super::billing_page::BillingVisit>>,
 }
 
 impl BackupPanelState {
@@ -236,7 +238,9 @@ fn reload(
         if panel.shell_id != Some(shell_id) {
             *panel = BackupPanelState {
                 shell_id: Some(shell_id),
-                request: panel.request,
+                visit: panel.visit.clone(),
+                list_request: panel.list_request,
+                mutation_request: panel.mutation_request.wrapping_add(1),
                 ..Default::default()
             };
         }
@@ -244,11 +248,11 @@ fn reload(
             panel.visit_token = visit_token;
         }
         panel.archive_revision = Some(port_rev);
-        panel.request = panel.request.wrapping_add(1);
+        panel.list_request = panel.list_request.wrapping_add(1);
         panel.loading = true;
         panel.list_error = None;
         cx.notify();
-        panel.request
+        panel.list_request
     });
     let target = state.downgrade();
     window
@@ -256,7 +260,7 @@ fn reload(
             let result = port.list_archived_workspaces().await;
             let _ = cx.update(|_, app| {
                 let _ = target.update(app, |panel, cx| {
-                    if panel.request != request || panel.shell_id != Some(shell_id) {
+                    if panel.list_request != request || panel.shell_id != Some(shell_id) {
                         return;
                     }
                     panel.loading = false;
@@ -303,7 +307,7 @@ fn begin_mutation(
         if panel.is_busy() || panel.shell_id != Some(shell_id) {
             return None;
         }
-        panel.request = panel.request.wrapping_add(1);
+        panel.mutation_request = panel.mutation_request.wrapping_add(1);
         *(if deleting {
             &mut panel.deleting_id
         } else {
@@ -312,7 +316,7 @@ fn begin_mutation(
         panel.action_error = None;
         panel.notice = None;
         cx.notify();
-        Some(panel.request)
+        Some(panel.mutation_request)
     })?;
     Some((
         MutationMeta {
@@ -336,8 +340,9 @@ fn finish_mutation(
     app: &mut App,
 ) {
     let mut should_reload = false;
+    let mut visit_entity = None;
     let _ = target.update(app, |panel, cx| {
-        if panel.shell_id != Some(m.shell_id) || panel.request != m.request {
+        if panel.shell_id != Some(m.shell_id) || panel.mutation_request != m.request {
             return;
         }
         panel.restoring_id = None;
@@ -354,6 +359,7 @@ fn finish_mutation(
                 panel.notice = Some(tpl.replace("{name}", &m.label));
                 panel.action_error = None;
                 should_reload = true;
+                visit_entity = panel.visit.as_ref().and_then(WeakEntity::upgrade);
             }
             Err(err) => {
                 let tpl = if m.deleting {
@@ -367,7 +373,8 @@ fn finish_mutation(
         cx.notify();
     });
     if should_reload && let (Some(panel), Some(shell)) = (target.upgrade(), shell_weak.upgrade()) {
-        reload(m.b, &panel, &shell, None, window, app);
+        let visit_token = visit_entity.map(|visit| visit.read(app).page_view);
+        reload(m.b, &panel, &shell, visit_token, window, app);
     }
 }
 
@@ -479,22 +486,28 @@ impl SettingsModal {
         let b = backup_strings(&self.shell.read(app).state().display_language);
         let shell_id = self.shell.entity_id();
         let state = BackupPanelState::keyed(window, app);
-        let visit_token = super::billing_page::BillingVisit::keyed(window, app)
-            .read(app)
-            .page_view;
+        let prompt = BackupDeletePrompt::keyed(window, app);
+        let prompt_open = prompt.read(app).open;
+        let visit_entity = super::billing_page::BillingVisit::keyed(window, app);
+        let visit_token = visit_entity.read(app).page_view;
+        if state.read(app).visit.is_none() {
+            state.update(app, |panel, _| panel.visit = Some(visit_entity.downgrade()));
+        }
         let port_rev = archive_port(&self.shell, app).map(|port| port.archive_revision());
         let needs_load = {
             let p = state.read(app);
-            p.shell_id != Some(shell_id)
-                || p.visit_token != Some(visit_token)
+            let shell_changed = p.shell_id != Some(shell_id);
+            let dirty = p.visit_token != Some(visit_token)
                 || (port_rev.is_some() && p.archive_revision != port_rev)
-                || (!p.loaded && !p.loading && p.list_error.is_none())
+                || (!p.loaded && !p.loading && p.list_error.is_none());
+            let idle_for_reload =
+                p.restoring_id.is_none() && p.deleting_id.is_none() && !prompt_open;
+            shell_changed || (idle_for_reload && dirty)
         };
         if needs_load && port_rev.is_some() {
             reload(b, &state, &self.shell, Some(visit_token), window, app);
         }
-        let prompt = BackupDeletePrompt::keyed(window, app);
-        let busy = state.read(app).is_busy() || prompt.read(app).open;
+        let busy = state.read(app).is_busy() || prompt_open;
         let mut rows: Vec<Div> = Vec::new();
         if let Some(error) = state.read(app).list_error.clone() {
             let (rs, sh) = (state.downgrade(), self.shell.downgrade());

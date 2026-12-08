@@ -46,6 +46,9 @@ struct MockArchiveState {
     last_archive_error: Option<String>,
     restored: Vec<String>,
     deleted: Vec<String>,
+    list_calls: usize,
+    hold_restore: bool,
+    restore_waker: Option<Waker>,
     hold_delete: bool,
     delete_waker: Option<Waker>,
     hold_archive: bool,
@@ -61,6 +64,17 @@ impl MockArchivePort {
             items,
             ..MockArchiveState::default()
         })))
+    }
+
+    fn release_restore(&self) {
+        let waker = {
+            let mut state = self.0.borrow_mut();
+            state.hold_restore = false;
+            state.restore_waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
     }
 
     fn release_delete(&self) {
@@ -130,7 +144,8 @@ impl WorkspaceArchivePort for MockArchivePort {
     fn list_archived_workspaces(&self) -> ArchiveFuture<'_, Vec<ArchivedWorkspace>> {
         let state = Rc::clone(&self.0);
         Box::pin(async move {
-            let s = state.borrow();
+            let mut s = state.borrow_mut();
+            s.list_calls += 1;
             if let Some(err) = &s.list_error {
                 anyhow::bail!("{err}");
             }
@@ -146,21 +161,23 @@ impl WorkspaceArchivePort for MockArchivePort {
     ) -> ArchiveFuture<'a, RestoredWorkspace> {
         let state = Rc::clone(&self.0);
         let target = archive_id.to_owned();
-        Box::pin(async move {
+        Box::pin(std::future::poll_fn(move |cx| {
             let mut s = state.borrow_mut();
-            if let Some(err) = &s.restore_error {
-                anyhow::bail!("{err}");
+            if s.hold_restore {
+                s.restore_waker = Some(cx.waker().clone());
+                return Poll::Pending;
             }
-            let pos = s
-                .items
-                .iter()
-                .position(|item| item.archive_id == target)
-                .ok_or_else(|| anyhow::anyhow!("archive not found"))?;
+            if let Some(err) = &s.restore_error {
+                return Poll::Ready(Err(anyhow::anyhow!("{err}")));
+            }
+            let Some(pos) = s.items.iter().position(|item| item.archive_id == target) else {
+                return Poll::Ready(Err(anyhow::anyhow!("archive not found")));
+            };
             let item = s.items.remove(pos);
             let ws_id = item.original_workspace_id.unwrap_or_else(|| target.clone());
             s.revision += 1;
-            s.restored.push(target);
-            Ok(RestoredWorkspace {
+            s.restored.push(target.clone());
+            Poll::Ready(Ok(RestoredWorkspace {
                 workspace: DesktopWorkspace {
                     id: ws_id,
                     name: item.name,
@@ -169,8 +186,8 @@ impl WorkspaceArchivePort for MockArchivePort {
                 docs: BTreeMap::new(),
                 blobs: BTreeMap::new(),
                 restored_at_ms: BASE_MS + DAY_MS,
-            })
-        })
+            }))
+        }))
     }
 
     fn delete_archived_workspace_permanently<'a>(
@@ -624,4 +641,128 @@ fn async_workspace_delete_does_not_block_ui_locks_modal_and_deletes_original_id_
         port.0.borrow().items[0].original_workspace_id.as_deref(),
         Some(target_id.as_str())
     );
+}
+
+#[test]
+fn restore_survives_external_archive_revision_bump_without_deadlocking() {
+    let port = MockArchivePort::with_items(vec![
+        archived("alpha", "Alpha Archive", 0, 3, 2048),
+        archived("beta", "Beta Archive", 2, 1, 1024),
+    ]);
+    let app = session_with_port(&port, false);
+    app.click(Page::Backup.id());
+    app.run_until_parked();
+
+    port.0.borrow_mut().hold_restore = true;
+    app.click("desktop.settings.backup.item.0.restore");
+    app.run_until_parked();
+    let snap = frame(&app);
+    assert!(!snap.elements["desktop.settings.backup.item.0.restore"].interactive);
+    assert!(!snap.elements["desktop.settings.backup.item.0.delete"].interactive);
+
+    // External revision bump and redraw while restore is in flight must not corrupt mutation token.
+    {
+        let mut s = port.0.borrow_mut();
+        s.items
+            .push(archived("gamma", "Gamma Archive", -1, 5, 4096));
+        s.revision += 1;
+    }
+    app.shell(|_, _, cx| cx.notify());
+    app.run_until_parked();
+
+    port.release_restore();
+    app.run_until_parked();
+
+    let snap = frame(&app);
+    assert!(text_of(&snap, "desktop.settings.backup.notice").contains("Alpha Archive"));
+    assert!(text_of(&snap, "desktop.settings.backup.item.0").contains("Gamma Archive"));
+    assert!(text_of(&snap, "desktop.settings.backup.item.1").contains("Beta Archive"));
+    assert!(snap.elements["desktop.settings.backup.item.0.restore"].interactive);
+    assert!(snap.elements["desktop.settings.backup.item.0.delete"].interactive);
+
+    // Buttons remain interactive after mutation completes.
+    app.click("desktop.settings.backup.item.0.restore");
+    app.run_until_parked();
+    assert_eq!(port.0.borrow().restored, vec!["arch-alpha", "arch-gamma"]);
+}
+
+#[test]
+fn restore_across_settings_page_switch_resolves_cleanly_with_single_reload() {
+    let port = MockArchivePort::with_items(vec![
+        archived("alpha", "Alpha Archive", 0, 3, 2048),
+        archived("beta", "Beta Archive", 2, 1, 1024),
+    ]);
+    let app = session_with_port(&port, false);
+    app.click(Page::Backup.id());
+    app.run_until_parked();
+    let calls_before = port.0.borrow().list_calls;
+
+    port.0.borrow_mut().hold_restore = true;
+    app.click("desktop.settings.backup.item.0.restore");
+    app.run_until_parked();
+
+    // Switch away and back to Backup while restore is pending; visit_token increments.
+    app.click(Page::Appearance.id());
+    app.run_until_parked();
+    app.click(Page::Backup.id());
+    app.run_until_parked();
+    assert_eq!(port.0.borrow().list_calls, calls_before);
+
+    port.release_restore();
+    app.run_until_parked();
+
+    assert_eq!(port.0.borrow().list_calls, calls_before + 1);
+    let snap = frame(&app);
+    assert!(text_of(&snap, "desktop.settings.backup.notice").contains("Alpha Archive"));
+    assert!(text_of(&snap, "desktop.settings.backup.item.0").contains("Beta Archive"));
+    assert!(snap.elements["desktop.settings.backup.item.0.restore"].interactive);
+}
+
+#[test]
+fn open_delete_prompt_defers_archive_revision_reload_until_confirm_completes() {
+    let port = MockArchivePort::with_items(vec![
+        archived("alpha", "Alpha Archive", 0, 3, 2048),
+        archived("beta", "Beta Archive", 2, 1, 1024),
+    ]);
+    let app = session_with_port(&port, false);
+    app.click(Page::Backup.id());
+    app.run_until_parked();
+
+    app.click("desktop.settings.backup.item.0.delete");
+    app.run_until_parked();
+    assert!(
+        frame(&app)
+            .elements
+            .contains_key("desktop.settings.backup.delete_confirm")
+    );
+    let calls_before = port.0.borrow().list_calls;
+
+    // External revision bump while delete prompt is open must not trigger reload or swallow confirm.
+    {
+        let mut s = port.0.borrow_mut();
+        s.items
+            .push(archived("gamma", "Gamma Archive", -1, 5, 4096));
+        s.revision += 1;
+    }
+    app.shell(|_, _, cx| cx.notify());
+    app.run_until_parked();
+    assert_eq!(port.0.borrow().list_calls, calls_before);
+    assert!(
+        frame(&app)
+            .elements
+            .contains_key("desktop.settings.backup.delete_confirm")
+    );
+
+    app.click("desktop.settings.backup.delete_confirm.confirm");
+    app.run_until_parked();
+    assert_eq!(port.0.borrow().deleted, vec!["arch-alpha"]);
+    let snap = frame(&app);
+    assert!(
+        !snap
+            .elements
+            .contains_key("desktop.settings.backup.delete_confirm")
+    );
+    assert!(text_of(&snap, "desktop.settings.backup.item.0").contains("Gamma Archive"));
+    assert!(text_of(&snap, "desktop.settings.backup.item.1").contains("Beta Archive"));
+    assert!(snap.elements["desktop.settings.backup.item.0.restore"].interactive);
 }
