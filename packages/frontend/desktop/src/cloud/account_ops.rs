@@ -745,6 +745,7 @@ mod tests {
                     name: "AFFiNE Cloud".into(),
                     version: "0.27.5".into(),
                     captcha_required: false,
+                    capabilities: None,
                     config: None,
                 })
             })
