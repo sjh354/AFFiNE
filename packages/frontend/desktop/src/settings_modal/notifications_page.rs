@@ -42,7 +42,7 @@ pub(super) fn settings_error_text(error: &SettingsError, c: &CloudStrings) -> &'
 }
 
 /// A red line with `text`, with a snapshot ID for tests and audits.
-pub(super) fn error_line(id: &'static str, text: &'static str, palette: DesktopPalette) -> Div {
+pub(super) fn error_line(id: ui::SnapshotId, text: &'static str, palette: DesktopPalette) -> Div {
     div()
         .snapshot(id, Some(MODAL_ID))
         .snapshot_text(text)
@@ -118,7 +118,10 @@ impl SettingsModal {
                 })
                 .child(stop.probe());
             let hint = div()
-                .snapshot("desktop.settings.notifications.signed_out", Some(MODAL_ID))
+                .snapshot(
+                    ui::snap_id!("desktop.settings.notifications.signed_out"),
+                    Some(MODAL_ID),
+                )
                 .snapshot_text(c.notifications_sign_in)
                 .flex()
                 .flex_col()
@@ -158,7 +161,7 @@ impl SettingsModal {
                         .justify_between()
                         .gap(px(10.0))
                         .child(error_line(
-                            "desktop.settings.notifications.error",
+                            ui::snap_id!("desktop.settings.notifications.error"),
                             settings_error_text(error, c),
                             palette,
                         ))
@@ -180,13 +183,16 @@ impl SettingsModal {
             }
             (None, None) => rows.push(
                 div()
-                    .snapshot("desktop.settings.notifications.loading", Some(MODAL_ID))
+                    .snapshot(
+                        ui::snap_id!("desktop.settings.notifications.loading"),
+                        Some(MODAL_ID),
+                    )
                     .text_size(px(13.0))
                     .text_color(palette.text_secondary)
                     .child(c.loading),
             ),
             (Some(_), Some(error)) => rows.push(error_line(
-                "desktop.settings.notifications.error",
+                ui::snap_id!("desktop.settings.notifications.error"),
                 settings_error_text(error, c),
                 palette,
             )),

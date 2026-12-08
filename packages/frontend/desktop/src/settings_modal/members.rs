@@ -36,7 +36,10 @@ impl SettingsModal {
             self.shell.read(app).state().store.active_workspace().kind == WorkspaceKind::Cloud;
         if !is_cloud {
             let notice = div()
-                .snapshot("desktop.settings.members.local_notice", Some(MODAL_ID))
+                .snapshot(
+                    ui::snap_id!("desktop.settings.members.local_notice"),
+                    Some(MODAL_ID),
+                )
                 .w_full()
                 .p(px(16.0))
                 .rounded(px(8.0))
@@ -99,7 +102,10 @@ impl SettingsModal {
         );
         let refresh_shell = self.shell.downgrade();
         let summary_row = div()
-            .snapshot("desktop.settings.members.summary", Some(MODAL_ID))
+            .snapshot(
+                ui::snap_id!("desktop.settings.members.summary"),
+                Some(MODAL_ID),
+            )
             .snapshot_text(summary_text.clone())
             .flex()
             .items_center()
@@ -129,7 +135,10 @@ impl SettingsModal {
         if let Some(msg) = notice {
             overview_items.push(
                 div()
-                    .snapshot("desktop.settings.members.notice", Some(MODAL_ID))
+                    .snapshot(
+                        ui::snap_id!("desktop.settings.members.notice"),
+                        Some(MODAL_ID),
+                    )
                     .snapshot_text(msg.clone())
                     .text_size(px(12.0))
                     .text_color(palette.accent)
@@ -139,7 +148,10 @@ impl SettingsModal {
         if let Some(err) = error {
             overview_items.push(
                 div()
-                    .snapshot("desktop.settings.members.error", Some(MODAL_ID))
+                    .snapshot(
+                        ui::snap_id!("desktop.settings.members.error"),
+                        Some(MODAL_ID),
+                    )
                     .snapshot_text(err.clone())
                     .text_size(px(12.0))
                     .text_color(palette.danger)
@@ -297,26 +309,35 @@ impl SettingsModal {
 
         let mut ttl_bar = div().flex().items_center().gap(px(6.0));
         for (id, label, option) in [
-            ("1d", "1 day", InviteLinkTtl::OneDay),
-            ("3d", "3 days", InviteLinkTtl::ThreeDays),
-            ("1w", "1 week", InviteLinkTtl::OneWeek),
-            ("1m", "1 month", InviteLinkTtl::OneMonth),
+            (
+                "desktop.settings.members.ttl.1d",
+                "1 day",
+                InviteLinkTtl::OneDay,
+            ),
+            (
+                "desktop.settings.members.ttl.3d",
+                "3 days",
+                InviteLinkTtl::ThreeDays,
+            ),
+            (
+                "desktop.settings.members.ttl.1w",
+                "1 week",
+                InviteLinkTtl::OneWeek,
+            ),
+            (
+                "desktop.settings.members.ttl.1m",
+                "1 month",
+                InviteLinkTtl::OneMonth,
+            ),
         ] {
             let ttl_shell = self.shell.downgrade();
             let active = ttl == option;
-            ttl_bar = ttl_bar.child(
-                action_button(
-                    format!("desktop.settings.members.ttl.{id}"),
-                    label,
-                    palette,
-                    active,
-                    busy,
-                )
-                .on_click(move |_, _, app| {
+            ttl_bar = ttl_bar.child(action_button(id, label, palette, active, busy).on_click(
+                move |_, _, app| {
                     let _ =
                         ttl_shell.update(app, |shell, cx| shell.set_invite_link_ttl(option, cx));
-                }),
-            );
+                },
+            ));
         }
 
         let create_shell = self.shell.downgrade();
@@ -331,8 +352,11 @@ impl SettingsModal {
                 .child(
                     div()
                         .id("desktop.settings.members.invite_link_value")
-                        .snapshot("desktop.settings.members.invite_link_value", Some(MODAL_ID))
-                        .snapshot_text(url.to_owned())
+                        .snapshot(
+                            ui::snap_id!("desktop.settings.members.invite_link_value"),
+                            Some(MODAL_ID),
+                        )
+                        .snapshot_text(ui::snap_id!("{url}"))
                         .px(px(10.0))
                         .py(px(8.0))
                         .rounded(px(6.0))

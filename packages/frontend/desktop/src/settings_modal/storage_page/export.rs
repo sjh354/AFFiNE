@@ -82,11 +82,10 @@ impl SettingsModal {
         app: &mut App,
     ) -> Div {
         let palette = self.palette;
-        let feedback = window.use_keyed_state(
-            ui::SharedString::from(format!("{EXPORT_FULL}.{workspace_id}")),
-            app,
-            |_, _| ExportFeedback::default(),
-        );
+        let feedback =
+            window.use_keyed_state((EXPORT_FULL, ui::hash(&workspace_id)), app, |_, _| {
+                ExportFeedback::default()
+            });
         let busy = feedback.read(app).busy;
         let rows = [
             (
@@ -143,7 +142,10 @@ impl SettingsModal {
                 Err(text) => (text, palette.danger),
             };
             div()
-                .snapshot("desktop.settings.storage.export_status", Some(MODAL_ID))
+                .snapshot(
+                    ui::snap_id!("desktop.settings.storage.export_status"),
+                    Some(MODAL_ID),
+                )
                 .snapshot_text(text.clone())
                 .text_size(px(12.0))
                 .text_color(color)

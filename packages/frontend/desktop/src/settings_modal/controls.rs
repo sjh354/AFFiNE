@@ -84,7 +84,7 @@ impl ScrollRegion {
 pub(super) fn scroll_area(id: &'static str, region: &ScrollRegion, body: Div) -> Stateful<Div> {
     div()
         .id(id)
-        .snapshot(id, Some(MODAL_ID))
+        .snapshot(ui::snap_id!("{id}"), Some(MODAL_ID))
         .flex()
         .flex_col()
         .min_h_0()
@@ -307,7 +307,7 @@ pub(super) fn push_focus_stop(
 pub(super) fn button(id: &'static str) -> Stateful<Div> {
     div()
         .id(id)
-        .snapshot(id, Some(MODAL_ID))
+        .snapshot(ui::snap_id!("{id}"), Some(MODAL_ID))
         .rounded(px(8.0))
         .flex()
         .items_center()
@@ -615,7 +615,7 @@ impl RenderOnce for SwitchGroup {
                 let key_stop = item.focus.clone();
                 let mut option = div()
                     .id(item.id)
-                    .snapshot(item.id, parent)
+                    .snapshot(ui::snap_id!("{}", item.id), parent)
                     .group(SWITCH_GROUP)
                     .relative()
                     .flex()

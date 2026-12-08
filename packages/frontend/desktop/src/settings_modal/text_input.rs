@@ -6,8 +6,8 @@ use blocksuite_editor::inline_input::{Utf16ImeBuffer, utf16_len, utf16_to_byte};
 use ui::{
     App, Bounds, ClipboardItem, Context, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Pixels, Point, Render, ShapedLine, SharedString, Styled, TextAlign, TextRun,
-    UTF16Selection, Window, canvas, div, fill, point, px, size,
+    ParentElement, Pixels, Point, Render, ShapedLine, Styled, TextAlign, TextRun, UTF16Selection,
+    Window, canvas, div, fill, point, px, size,
 };
 
 use super::controls::{FocusStop, FocusStops, push_focus_stop};
@@ -512,7 +512,7 @@ impl EntityInputHandler for SettingsTextInput {
 }
 
 pub(super) fn keyed_input(
-    key: SharedString,
+    key: impl Into<ElementId>,
     snapshot: ui::SnapshotId,
     initial_text: &str,
     placeholder: &'static str,
@@ -525,10 +525,11 @@ pub(super) fn keyed_input(
     window: &mut Window,
     app: &mut App,
 ) -> Entity<SettingsTextInput> {
-    let state_key = ElementId::Name(SharedString::from(format!("{key}.state")));
+    let key = key.into();
+    let state_key = ("desktop.settings.text_input.state", ui::hash(&key));
     let entity = window.use_keyed_state(state_key, app, |_, cx| {
         SettingsTextInput::new(
-            ElementId::Name(key),
+            key,
             snapshot,
             initial_text.to_owned(),
             placeholder,

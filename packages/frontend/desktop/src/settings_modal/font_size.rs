@@ -61,7 +61,7 @@ pub(super) fn slider(
     let focus_ring = focus.is_focused(window) && window.last_input_was_keyboard();
     let mut track = div()
         .id(SLIDER_ID)
-        .snapshot(SLIDER_ID, Some(super::MODAL_ID))
+        .snapshot(ui::snap_id!("{SLIDER_ID}"), Some(super::MODAL_ID))
         .track_focus(&focus)
         .snapshot_focused(focus.is_focused(window))
         .rounded(px(6.0))

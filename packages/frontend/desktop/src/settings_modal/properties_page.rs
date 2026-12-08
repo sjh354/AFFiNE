@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use ui::{
-    App, Div, ElementId, Entity, FontWeight, InteractiveElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px, svg,
+    App, Div, Entity, FontWeight, InteractiveElement, MouseButton, ParentElement,
+    StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
 use ui_tokens::icons::{self, IconDef};
 
@@ -201,7 +201,7 @@ impl SettingsModal {
         let add_btn = if readonly {
             div()
                 .id(ADD_PROPERTY_ID)
-                .snapshot(ADD_PROPERTY_ID, Some(MODAL_ID))
+                .snapshot(ui::snap_id!("{ADD_PROPERTY_ID}"), Some(MODAL_ID))
                 .opacity(0.45)
                 .cursor(ui::CursorStyle::Arrow)
         } else {
@@ -214,7 +214,7 @@ impl SettingsModal {
             let key_stop = stop.clone();
             div()
                 .id(ADD_PROPERTY_ID)
-                .snapshot(ADD_PROPERTY_ID, Some(MODAL_ID))
+                .snapshot(ui::snap_id!("{ADD_PROPERTY_ID}"), Some(MODAL_ID))
                 .snapshot_focused(focused)
                 .track_focus(&stop.handle)
                 .relative()
@@ -278,16 +278,10 @@ impl SettingsModal {
 
         if !readonly && snapshot.creating {
             let mut kind_pills = div().flex().flex_wrap().items_center().gap(px(6.0));
-            for (kind, label, icon) in KINDS {
+            for (idx, (kind, label, icon)) in KINDS.iter().copied().enumerate() {
                 let selected = snapshot.new_kind == kind;
-                let id_str = format!("desktop.settings.properties.kind.{kind}");
                 let snap_id = ui::snap_id!("desktop.settings.properties.kind.{kind}");
-                let stop = focus_stop_named(
-                    ElementId::Name(SharedString::from(id_str.clone())),
-                    stops,
-                    window,
-                    app,
-                );
+                let stop = focus_stop_named(("settings-prop-kind", idx).into(), stops, window, app);
                 let focused = stop.handle.is_focused(window);
                 let keyboard = window.last_input_was_keyboard();
                 let click_focus = stop.handle.clone();
@@ -296,7 +290,7 @@ impl SettingsModal {
                 let key_stop = stop.clone();
                 kind_pills = kind_pills.child(
                     div()
-                        .id(SharedString::from(id_str))
+                        .id(("settings-prop-kind", idx))
                         .snapshot(snap_id, Some(MODAL_ID))
                         .snapshot_focused(focused)
                         .track_focus(&stop.handle)
@@ -363,7 +357,7 @@ impl SettingsModal {
 
             let kind = snapshot.new_kind;
             let name_input = keyed_input(
-                SharedString::new_static(NEW_NAME_ID),
+                NEW_NAME_ID,
                 ui::snap_id!("{NEW_NAME_ID}"),
                 "",
                 t.property_name_placeholder,

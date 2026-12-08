@@ -35,7 +35,8 @@ const NEXT: &str = "desktop.settings.storage.unused_blobs.next";
 
 /// A focusable button whose ID the caller makes, for the rows of the list.
 fn row_button(
-    id: SharedString,
+    id: ElementId,
+    snapshot: ui::SnapshotId,
     stop: FocusStop,
     palette: DesktopPalette,
     window: &Window,
@@ -44,8 +45,8 @@ fn row_button(
     let handle = stop.handle.clone();
     let click = activate.clone();
     div()
-        .id(ElementId::Name(id.clone()))
-        .snapshot(id, Some(MODAL_ID))
+        .id(id)
+        .snapshot(snapshot, Some(MODAL_ID))
         .relative()
         .flex()
         .items_center()
@@ -170,7 +171,7 @@ impl SettingsModal {
         if let Some(reason) = list_blocker {
             rows.push(
                 self.blob_note(reason, false)
-                    .snapshot(BLOCKED, Some(MODAL_ID))
+                    .snapshot(ui::snap_id!("{BLOCKED}"), Some(MODAL_ID))
                     .snapshot_text(reason),
             );
         } else if loading && count == 0 {
@@ -188,7 +189,7 @@ impl SettingsModal {
                     .child(
                         self.blob_note(error.clone(), true)
                             .flex_1()
-                            .snapshot(ERROR, Some(MODAL_ID))
+                            .snapshot(ui::snap_id!("{ERROR}"), Some(MODAL_ID))
                             .snapshot_text(error),
                     )
                     .child(
@@ -230,7 +231,7 @@ impl SettingsModal {
             };
             rows.push(
                 div()
-                    .snapshot(format!("{SECTION}.notice"), Some(MODAL_ID))
+                    .snapshot(ui::snap_id!("{SECTION}.notice"), Some(MODAL_ID))
                     .snapshot_text(text.clone())
                     .child(self.blob_note(text, failed)),
             );
@@ -270,8 +271,8 @@ impl SettingsModal {
             .collect();
         let mut list = div().flex().flex_col().gap(px(4.0));
         for (index, (blob, checked)) in entries.into_iter().enumerate() {
-            let id = SharedString::from(format!("{SECTION}.row.{index}"));
-            let stop = focus_stop_named(ElementId::Name(id.clone()), stops, window, app);
+            let id = ElementId::from(("storage-unused-blob-row", index));
+            let stop = focus_stop_named(id.clone(), stops, window, app);
             let toggle_state = state.clone();
             let key = blob.key.clone();
             let kind = blob.kind();
@@ -281,19 +282,26 @@ impl SettingsModal {
                 format!("{kind} · {}", format_bytes(blob.size as usize))
             };
             list = list.child(
-                row_button(id, stop, palette, window, move |_, app| {
-                    toggle_state.update(app, |blobs, cx| {
-                        if blobs.deleting {
-                            return;
-                        }
-                        if !blobs.selected.remove(&key) {
-                            blobs.selected.insert(key.clone());
-                        }
-                        blobs.confirming = false;
-                        cx.notify();
-                    });
-                })
-                .snapshot_text(format!("{}\n{info}", blob.key))
+                row_button(
+                    id,
+                    ui::snap_id!("{SECTION}.row.{index}"),
+                    stop,
+                    palette,
+                    window,
+                    move |_, app| {
+                        toggle_state.update(app, |blobs, cx| {
+                            if blobs.deleting {
+                                return;
+                            }
+                            if !blobs.selected.remove(&key) {
+                                blobs.selected.insert(key.clone());
+                            }
+                            blobs.confirming = false;
+                            cx.notify();
+                        });
+                    },
+                )
+                .snapshot_text(ui::snap_id!("{}\n{info}", blob.key))
                 .w_full()
                 .min_h(px(40.0))
                 .px(px(10.0))
@@ -399,7 +407,7 @@ impl SettingsModal {
         let delete_state = state.clone();
         let shell = self.shell.clone();
         div()
-            .snapshot(CONFIRM, Some(MODAL_ID))
+            .snapshot(ui::snap_id!("{CONFIRM}"), Some(MODAL_ID))
             .w_full()
             .p(px(14.0))
             .rounded(px(8.0))

@@ -6,8 +6,7 @@ use affine_store::workspace_db::{WorkspaceDbTableName, YjsTableDoc};
 
 use ui::{
     Anchor, App, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px,
-    svg,
+    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px, svg,
 };
 use ui_tokens::{ThemeMode, icons};
 
@@ -208,7 +207,7 @@ pub(super) fn toggle_switch(
         .flex()
         .items_center()
         .id(id)
-        .snapshot(id, Some(MODAL_ID))
+        .snapshot(ui::snap_id!("{id}"), Some(MODAL_ID))
         .snapshot_focused(focused)
         .child(pill);
     if disabled {
@@ -307,7 +306,7 @@ pub(super) fn template_selector(
 
     let mut trigger = div()
         .id(id)
-        .snapshot(id, Some(MODAL_ID))
+        .snapshot(ui::snap_id!("{id}"), Some(MODAL_ID))
         .snapshot_focused(focused)
         .relative()
         .flex()
@@ -431,13 +430,21 @@ pub(super) fn template_selector(
         let panel_bg = crate::rgba_to_hsla(tokens.background_overlay_panel);
         let trigger_bounds = stop.bounds.clone();
         let close_out = menu_state.clone();
-        let menu_id = match target {
-            TemplateTarget::Journal => "desktop.settings.preference.journal_template.menu",
-            TemplateTarget::Page => "desktop.settings.preference.page_template.menu",
-        };
-        let scroll_id = match target {
-            TemplateTarget::Journal => "settings-tpl-journal-scroll",
-            TemplateTarget::Page => "settings-tpl-page-scroll",
+        let (menu_id, menu_snap, scroll_id, empty_snap, remove_snap) = match target {
+            TemplateTarget::Journal => (
+                "desktop.settings.preference.journal_template.menu",
+                ui::snap_id!("desktop.settings.preference.journal_template.menu"),
+                "settings-tpl-journal-scroll",
+                ui::snap_id!("desktop.settings.preference.journal_template.menu.empty"),
+                ui::snap_id!("desktop.settings.preference.journal_template.menu.remove"),
+            ),
+            TemplateTarget::Page => (
+                "desktop.settings.preference.page_template.menu",
+                ui::snap_id!("desktop.settings.preference.page_template.menu"),
+                "settings-tpl-page-scroll",
+                ui::snap_id!("desktop.settings.preference.page_template.menu.empty"),
+                ui::snap_id!("desktop.settings.preference.page_template.menu.remove"),
+            ),
         };
         let mut items_list = div()
             .flex()
@@ -470,7 +477,10 @@ pub(super) fn template_selector(
             let chosen_id = doc_id.clone();
             window_rows = window_rows.child(
                 div()
-                    .id(SharedString::from(format!("{menu_id}.{doc_id}")))
+                    .id((
+                        "settings-tpl-opt",
+                        ui::hash(&(target as usize, doc_id.as_str())),
+                    ))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -507,7 +517,7 @@ pub(super) fn template_selector(
         if template_docs.is_empty() {
             items_list = items_list.child(
                 div()
-                    .snapshot(ui::snap_id!("{menu_id}.empty"), Some(MODAL_ID))
+                    .snapshot(empty_snap, Some(MODAL_ID))
                     .px(px(8.0))
                     .py(px(6.0))
                     .flex_shrink(0.0)
@@ -520,7 +530,6 @@ pub(super) fn template_selector(
         }
         let remove_idx = template_docs.len();
         let remove_pick = apply_choice;
-        let remove_id = SharedString::from(format!("{menu_id}.remove"));
         items_list = items_list
             .child(
                 div()
@@ -531,8 +540,8 @@ pub(super) fn template_selector(
             )
             .child(
                 div()
-                    .id(remove_id.clone())
-                    .snapshot(remove_id, Some(MODAL_ID))
+                    .id(("settings-tpl-remove", target as usize))
+                    .snapshot(remove_snap, Some(MODAL_ID))
                     .flex()
                     .items_center()
                     .gap(px(6.0))
@@ -562,7 +571,7 @@ pub(super) fn template_selector(
         let out_scroll = tpl_scroll.clone();
         let menu_box = div()
             .id(menu_id)
-            .snapshot(menu_id, Some(MODAL_ID))
+            .snapshot(menu_snap, Some(MODAL_ID))
             .occlude()
             .w(px(210.0))
             .flex()

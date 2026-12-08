@@ -96,7 +96,10 @@ impl SettingsModal {
                     c.days(quota.history_period_seconds / 86_400),
                 );
                 div()
-                    .snapshot("desktop.settings.preference.storage", Some(MODAL_ID))
+                    .snapshot(
+                        ui::snap_id!("desktop.settings.preference.storage"),
+                        Some(MODAL_ID),
+                    )
                     .snapshot_text(summary.clone())
                     .flex()
                     .flex_col()
@@ -129,7 +132,7 @@ impl SettingsModal {
                     .child(
                         div()
                             .snapshot(
-                                "desktop.settings.preference.storage.details",
+                                ui::snap_id!("desktop.settings.preference.storage.details"),
                                 Some(MODAL_ID),
                             )
                             .snapshot_text(details.clone())
@@ -147,7 +150,7 @@ impl SettingsModal {
                     .justify_between()
                     .gap(px(10.0))
                     .child(error_line(
-                        "desktop.settings.preference.storage.error",
+                        ui::snap_id!("desktop.settings.preference.storage.error"),
                         settings_error_text(error, c),
                         palette,
                     ))
@@ -167,7 +170,7 @@ impl SettingsModal {
             }
             (None, None) => div()
                 .snapshot(
-                    "desktop.settings.preference.storage.loading",
+                    ui::snap_id!("desktop.settings.preference.storage.loading"),
                     Some(MODAL_ID),
                 )
                 .text_size(px(13.0))
@@ -190,7 +193,7 @@ impl SettingsModal {
                         .justify_between()
                         .gap(px(10.0))
                         .child(error_line(
-                            "desktop.settings.preference.sharing.error",
+                            ui::snap_id!("desktop.settings.preference.sharing.error"),
                             settings_error_text(error, c),
                             palette,
                         ))
@@ -210,7 +213,7 @@ impl SettingsModal {
                 }
                 None => div()
                     .snapshot(
-                        "desktop.settings.preference.sharing.loading",
+                        ui::snap_id!("desktop.settings.preference.sharing.loading"),
                         Some(MODAL_ID),
                     )
                     .text_size(px(13.0))
@@ -226,7 +229,7 @@ impl SettingsModal {
         let mut rows = Vec::new();
         if let Some(error) = &entry.sharing_error {
             rows.push(error_line(
-                "desktop.settings.preference.sharing.error",
+                ui::snap_id!("desktop.settings.preference.sharing.error"),
                 settings_error_text(error, c),
                 palette,
             ));

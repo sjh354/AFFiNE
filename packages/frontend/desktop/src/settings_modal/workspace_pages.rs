@@ -158,7 +158,7 @@ impl SettingsModal {
             let key_stop = enable_stop.clone();
             let btn = div()
                 .id(ENABLE_CLOUD_PREF_ID)
-                .snapshot(ENABLE_CLOUD_PREF_ID, Some(MODAL_ID))
+                .snapshot(ui::snap_id!("{ENABLE_CLOUD_PREF_ID}"), Some(MODAL_ID))
                 .snapshot_focused(focused)
                 .snapshot_text(ls.enable_cloud)
                 .track_focus(&enable_stop.handle)
@@ -375,7 +375,7 @@ impl SettingsModal {
         let delete_row = if readonly || role_pending {
             div()
                 .id(danger_id)
-                .snapshot(danger_id, Some(MODAL_ID))
+                .snapshot(ui::snap_id!("{danger_id}"), Some(MODAL_ID))
                 .opacity(0.45)
                 .cursor(ui::CursorStyle::Arrow)
         } else {
@@ -390,7 +390,7 @@ impl SettingsModal {
             let key_stop = stop.clone();
             div()
                 .id(danger_id)
-                .snapshot(danger_id, Some(MODAL_ID))
+                .snapshot(ui::snap_id!("{danger_id}"), Some(MODAL_ID))
                 .snapshot_focused(focused)
                 .track_focus(&stop.handle)
                 .relative()
@@ -471,7 +471,7 @@ impl SettingsModal {
                 .gap(px(10.0))
                 .p(px(10.0))
                 .child(error_line(
-                    "desktop.settings.preference.workspace_access.error",
+                    ui::snap_id!("desktop.settings.preference.workspace_access.error"),
                     c.role_failed,
                     palette,
                 ))
@@ -499,7 +499,7 @@ impl SettingsModal {
             let key_stop = stop.clone();
             let reset_row = div()
                 .id(RESET_SYNC_ID)
-                .snapshot(RESET_SYNC_ID, Some(MODAL_ID))
+                .snapshot(ui::snap_id!("{RESET_SYNC_ID}"), Some(MODAL_ID))
                 .snapshot_focused(focused)
                 .track_focus(&stop.handle)
                 .relative()

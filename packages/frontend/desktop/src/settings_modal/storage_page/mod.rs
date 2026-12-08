@@ -76,8 +76,11 @@ impl SettingsModal {
             detail
         };
         let panel = setting_row(title.clone(), detail, palette)
-            .snapshot("desktop.settings.storage.panel", Some(MODAL_ID))
-            .snapshot_text(format!("{title}\n{detail}"));
+            .snapshot(
+                ui::snap_id!("desktop.settings.storage.panel"),
+                Some(MODAL_ID),
+            )
+            .snapshot_text(ui::snap_id!("{title}\n{detail}"));
         let mut sections = vec![section(None, [panel], palette)];
         if workspace.kind == crate::WorkspaceKind::Local
             && storage != WorkspaceStorage::Backup
@@ -107,7 +110,10 @@ impl SettingsModal {
                     stacked,
                     palette,
                 )
-                .snapshot("desktop.settings.storage.sync_cloud", Some(MODAL_ID))
+                .snapshot(
+                    ui::snap_id!("desktop.settings.storage.sync_cloud"),
+                    Some(MODAL_ID),
+                )
                 .snapshot_text(ls.sync_affine_cloud)],
                 palette,
             ));
@@ -264,10 +270,16 @@ impl SettingsModal {
             Some(t.storage_use),
             [
                 setting_row(t.workspace, count.clone(), palette)
-                    .snapshot("desktop.settings.storage.documents", Some(MODAL_ID))
+                    .snapshot(
+                        ui::snap_id!("desktop.settings.storage.documents"),
+                        Some(MODAL_ID),
+                    )
                     .snapshot_text(count),
                 setting_row(label, bytes.clone(), palette)
-                    .snapshot("desktop.settings.storage.blobs", Some(MODAL_ID))
+                    .snapshot(
+                        ui::snap_id!("desktop.settings.storage.blobs"),
+                        Some(MODAL_ID),
+                    )
                     .snapshot_text(bytes),
             ],
             palette,

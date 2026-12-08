@@ -210,7 +210,10 @@ impl SettingsModal {
 
         let content = if loading && quota.is_none() {
             div()
-                .snapshot("desktop.settings.account.quota.loading", Some(MODAL_ID))
+                .snapshot(
+                    ui::snap_id!("desktop.settings.account.quota.loading"),
+                    Some(MODAL_ID),
+                )
                 .text_size(px(13.0))
                 .text_color(palette.text_secondary)
                 .child(t.quota_loading)
@@ -222,7 +225,10 @@ impl SettingsModal {
                 .items_center()
                 .justify_between()
                 .gap(px(10.0))
-                .snapshot("desktop.settings.account.quota.error", Some(MODAL_ID))
+                .snapshot(
+                    ui::snap_id!("desktop.settings.account.quota.error"),
+                    Some(MODAL_ID),
+                )
                 .child(
                     div()
                         .min_w_0()
@@ -265,7 +271,10 @@ impl SettingsModal {
                 palette.accent
             };
             div()
-                .snapshot("desktop.settings.account.quota", Some(MODAL_ID))
+                .snapshot(
+                    ui::snap_id!("desktop.settings.account.quota"),
+                    Some(MODAL_ID),
+                )
                 .snapshot_text(summary.clone())
                 .flex()
                 .flex_col()
@@ -332,7 +341,10 @@ impl SettingsModal {
         if loading && !loaded {
             rows.push(
                 div()
-                    .snapshot("desktop.settings.account.devices.loading", Some(MODAL_ID))
+                    .snapshot(
+                        ui::snap_id!("desktop.settings.account.devices.loading"),
+                        Some(MODAL_ID),
+                    )
                     .text_size(px(13.0))
                     .text_color(palette.text_secondary)
                     .child(t.devices_loading),
@@ -346,7 +358,10 @@ impl SettingsModal {
                     .items_center()
                     .justify_between()
                     .gap(px(10.0))
-                    .snapshot("desktop.settings.account.devices.error", Some(MODAL_ID))
+                    .snapshot(
+                        ui::snap_id!("desktop.settings.account.devices.error"),
+                        Some(MODAL_ID),
+                    )
                     .child(
                         div()
                             .min_w_0()
@@ -513,11 +528,9 @@ impl SettingsModal {
         }
 
         let row = div()
-            .id(ui::ElementId::Name(
-                format!("desktop.settings.account.device.{idx}").into(),
-            ))
+            .id(("account-session-row", idx))
             .snapshot(
-                SharedString::from(format!("desktop.settings.account.device.{idx}")),
+                ui::snap_id!("desktop.settings.account.device.{idx}"),
                 Some(MODAL_ID),
             )
             .flex()

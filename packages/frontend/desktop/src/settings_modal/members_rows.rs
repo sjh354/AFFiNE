@@ -307,7 +307,10 @@ impl SettingsModal {
     ) -> Div {
         let cancel_shell = self.shell.downgrade();
         let card = div()
-            .snapshot("desktop.settings.members.confirm", Some(MODAL_ID))
+            .snapshot(
+                ui::snap_id!("desktop.settings.members.confirm"),
+                Some(MODAL_ID),
+            )
             .w_full()
             .p(px(14.0))
             .rounded(px(8.0))

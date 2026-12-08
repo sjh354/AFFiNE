@@ -3,8 +3,8 @@
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 use ui::{
-    App, Div, Entity, FontWeight, InteractiveElement, ParentElement, SharedString, Styled,
-    WeakEntity, Window, div, px,
+    App, Div, Entity, FontWeight, InteractiveElement, ParentElement, Styled, WeakEntity, Window,
+    div, px,
 };
 
 use super::{
@@ -408,7 +408,10 @@ impl SettingsModal {
         app: &mut App,
     ) -> Div {
         let feedback = window.use_keyed_state(
-            SharedString::from(format!("{NAME}.{}.feedback", workspace.id)),
+            (
+                "desktop.settings.preference.workspace_name.feedback",
+                ui::hash(&workspace.id),
+            ),
             app,
             |_, _| None::<RenameFeedback>,
         );
@@ -452,7 +455,7 @@ impl SettingsModal {
         };
         let change_feedback = feedback.clone();
         let input = keyed_input(
-            SharedString::from(format!("{NAME}.{}", workspace.id)),
+            (NAME, ui::hash(&workspace.id)),
             ui::snap_id!("{NAME}"),
             &workspace.name,
             t.workspace_name_placeholder,
@@ -507,7 +510,10 @@ impl SettingsModal {
                 RenameFeedback::Failed => ("Could not save the workspace name.", palette.danger),
             };
             div()
-                .snapshot("desktop.settings.preference.name_feedback", Some(MODAL_ID))
+                .snapshot(
+                    ui::snap_id!("desktop.settings.preference.name_feedback"),
+                    Some(MODAL_ID),
+                )
                 .snapshot_text(text)
                 .text_size(px(12.0))
                 .text_color(color)

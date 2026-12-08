@@ -258,7 +258,7 @@ pub(super) fn selector(
             let code = lang.code;
             list = list.child(
                 div()
-                    .id(ui::SharedString::from(format!("settings-lang-opt-{code}")))
+                    .id(("settings-lang-opt", idx))
                     .snapshot(
                         ui::snap_id!("desktop.settings.appearance.language.menu.{code}"),
                         None,

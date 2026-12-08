@@ -82,7 +82,10 @@ impl SettingsModal {
                     },
                     palette,
                 )
-                .snapshot("desktop.settings.about.updates", Some(MODAL_ID)),
+                .snapshot(
+                    ui::snap_id!("desktop.settings.about.updates"),
+                    Some(MODAL_ID),
+                ),
             ));
         let mut rows = |links: &'static [(&str, &str, &str)]| {
             let items: Vec<_> = links

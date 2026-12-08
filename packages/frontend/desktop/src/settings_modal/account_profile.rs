@@ -69,7 +69,7 @@ fn picture_button(
 ) -> Stateful<Div> {
     let button = div()
         .id(id)
-        .snapshot(id, Some(MODAL_ID))
+        .snapshot(ui::snap_id!("{id}"), Some(MODAL_ID))
         .snapshot_text(label)
         .border_1()
         .border_color(palette.border)
@@ -168,10 +168,7 @@ impl SettingsModal {
             .and_then(|p| p.avatar_url.clone())
             .filter(|url| url.starts_with("https://") || url.starts_with("http://"));
         let local_error = window.use_keyed_state(
-            SharedString::from(format!(
-                "{NAME_ID}.{}.{}.error",
-                scope.origin, scope.user_id
-            )),
+            ("desktop.settings.account.name.error", ui::hash(scope)),
             app,
             |_, _| None::<ProfileInputError>,
         );
@@ -293,7 +290,7 @@ impl SettingsModal {
         };
         let change_error = local_error.clone();
         let input = keyed_input(
-            SharedString::from(format!("{NAME_ID}.{}.{}", scope.origin, scope.user_id)),
+            ("desktop.settings.account.name.input", ui::hash(scope)),
             ui::snap_id!("{NAME_ID}"),
             &name,
             c.name_placeholder,
@@ -344,7 +341,7 @@ impl SettingsModal {
             .read(app)
             .map(|error| {
                 error_line(
-                    "desktop.settings.account.profile.error",
+                    ui::snap_id!("desktop.settings.account.profile.error"),
                     error.text(c),
                     palette,
                 )
@@ -352,7 +349,7 @@ impl SettingsModal {
             .or_else(|| {
                 entry.profile_error.as_ref().map(|error| {
                     error_line(
-                        "desktop.settings.account.profile.error",
+                        ui::snap_id!("desktop.settings.account.profile.error"),
                         settings_error_text(error, c),
                         palette,
                     )
@@ -361,7 +358,10 @@ impl SettingsModal {
             .or_else(|| {
                 (entry.name_saved && value == name.trim()).then(|| {
                     div()
-                        .snapshot("desktop.settings.account.profile.saved", Some(MODAL_ID))
+                        .snapshot(
+                            ui::snap_id!("desktop.settings.account.profile.saved"),
+                            Some(MODAL_ID),
+                        )
                         .snapshot_text(c.saved)
                         .text_size(px(12.0))
                         .text_color(palette.text_secondary)
@@ -369,7 +369,10 @@ impl SettingsModal {
                 })
             });
         let editor = div()
-            .snapshot("desktop.settings.account.profile", Some(MODAL_ID))
+            .snapshot(
+                ui::snap_id!("desktop.settings.account.profile"),
+                Some(MODAL_ID),
+            )
             .flex()
             .items_center()
             .gap(px(16.0))
@@ -421,7 +424,7 @@ impl SettingsModal {
                         .justify_between()
                         .gap(px(10.0))
                         .child(error_line(
-                            "desktop.settings.account.sign_in.error",
+                            ui::snap_id!("desktop.settings.account.sign_in.error"),
                             settings_error_text(error, c),
                             palette,
                         ))
@@ -440,7 +443,10 @@ impl SettingsModal {
                         ))
                 }
                 None => div()
-                    .snapshot("desktop.settings.account.sign_in.loading", Some(MODAL_ID))
+                    .snapshot(
+                        ui::snap_id!("desktop.settings.account.sign_in.loading"),
+                        Some(MODAL_ID),
+                    )
                     .text_size(px(13.0))
                     .text_color(palette.text_secondary)
                     .child(c.loading),
@@ -506,7 +512,10 @@ impl SettingsModal {
             if let Some(text) = sent {
                 rows.push(
                     div()
-                        .snapshot("desktop.settings.account.mail_sent", Some(MODAL_ID))
+                        .snapshot(
+                            ui::snap_id!("desktop.settings.account.mail_sent"),
+                            Some(MODAL_ID),
+                        )
                         .snapshot_text(text)
                         .text_size(px(12.0))
                         .text_color(palette.text_secondary)
@@ -522,7 +531,7 @@ impl SettingsModal {
                 error => settings_error_text(error, c),
             };
             rows.push(error_line(
-                "desktop.settings.account.mail_error",
+                ui::snap_id!("desktop.settings.account.mail_error"),
                 text,
                 palette,
             ));

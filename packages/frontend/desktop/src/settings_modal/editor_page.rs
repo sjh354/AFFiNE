@@ -5,7 +5,7 @@ use std::rc::Rc;
 use affine_store::directory::DocMode;
 use playground::EditorFontStyle::{Mono, Sans, Serif};
 use ui::{
-    App, Div, Entity, FontWeight, InteractiveElement, MouseButton, ParentElement, SharedString,
+    App, Div, Entity, FontWeight, InteractiveElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point,
     prelude::FluentBuilder, px, svg,
 };
@@ -32,6 +32,7 @@ pub(super) struct DateFormatMenuState {
     /// The item that the keyboard marks while the menu is open.
     highlight: usize,
     trigger_bottom_left: Option<ui::Point<ui::Pixels>>,
+    blur_subscription: Option<(ui::ElementId, ui::Subscription)>,
 }
 
 /// What a key on the date format trigger does to the menu.
@@ -43,6 +44,8 @@ enum MenuKey {
     Highlight(usize),
     /// Select the marked item and close the menu.
     Select(usize),
+    /// Close the menu without changing the selected format.
+    Close,
 }
 
 /// The effect of `key` on a menu that is `open` with `highlight` marked, as the language menu
@@ -51,6 +54,7 @@ fn date_format_menu_key(key: &str, open: bool, highlight: usize) -> Option<MenuK
     let last = NewDocDateTitleFormat::ALL.len() - 1;
     match (open, key) {
         (false, "enter" | "space" | "down") => Some(MenuKey::Open),
+        (true, "escape") => Some(MenuKey::Close),
         (true, "enter" | "space") => Some(MenuKey::Select(highlight.min(last))),
         (true, "down") => Some(MenuKey::Highlight((highlight + 1).min(last))),
         (true, "up") => Some(MenuKey::Highlight(highlight.saturating_sub(1))),
@@ -116,12 +120,37 @@ fn date_format_selector(
     app: &mut App,
 ) -> Div {
     let stop = focus_stop(DATE_FORMAT_TRIGGER_ID, stops, window, app);
+    let focus_key = ui::ElementId::from(&stop.handle);
+    if menu
+        .read(app)
+        .blur_subscription
+        .as_ref()
+        .is_none_or(|(key, _)| *key != focus_key)
+    {
+        let blur_menu = menu.clone();
+        let sub = window.on_focus_out(&stop.handle, app, move |_, _, app| {
+            close_date_format_if_open(&blur_menu, app);
+        });
+        menu.update(app, |state, _| {
+            state.blur_subscription = Some((focus_key, sub));
+        });
+    }
     let focused = stop.handle.is_focused(window);
     let keyboard = window.last_input_was_keyboard();
-    let menu_state = menu.read(app);
-    let open = menu_state.open;
-    let highlight = menu_state.highlight;
-    let trigger_bottom_left = menu_state.trigger_bottom_left;
+    let (mut open, highlight, trigger_bottom_left) = {
+        let menu_state = menu.read(app);
+        (
+            menu_state.open,
+            menu_state.highlight,
+            menu_state.trigger_bottom_left,
+        )
+    };
+    if open && !focused {
+        menu.update(app, |state, _| {
+            state.open = false;
+        });
+        open = false;
+    }
 
     let current_index = NewDocDateTitleFormat::ALL
         .iter()
@@ -140,10 +169,11 @@ fn date_format_selector(
     let key_menu = menu.clone();
     let key_shell = shell.downgrade();
     let down_focus = stop.handle.clone();
+    let click_focus = stop.handle.clone();
     let probe_menu = menu.clone();
     let trigger = div()
         .id(DATE_FORMAT_TRIGGER_ID)
-        .snapshot(DATE_FORMAT_TRIGGER_ID, Some(MODAL_ID))
+        .snapshot(ui::snap_id!("{DATE_FORMAT_TRIGGER_ID}"), Some(MODAL_ID))
         .snapshot_focused(focused)
         .snapshot_text(date_format_label(current, journal))
         .track_focus(&stop.handle)
@@ -168,7 +198,10 @@ fn date_format_selector(
         .on_mouse_down(MouseButton::Left, move |_, window, app| {
             window.focus(&down_focus, app);
         })
-        .on_click(move |_, _, app| toggle_menu(app))
+        .on_click(move |_, window, app| {
+            window.focus(&click_focus, app);
+            toggle_menu(app);
+        })
         .on_key_down(move |event, window, app| {
             if event.keystroke.modifiers.modified() {
                 return;
@@ -193,6 +226,9 @@ fn date_format_selector(
                     update_editor_setting(&key_shell, app, |state| {
                         state.editor_settings.new_doc_date_title_format = format;
                     });
+                    close_date_format_if_open(&key_menu, app);
+                }
+                MenuKey::Close => {
                     close_date_format_if_open(&key_menu, app);
                 }
             }
@@ -231,7 +267,10 @@ fn date_format_selector(
         let panel =
             div()
                 .id("desktop.settings.editor.date_format.menu")
-                .snapshot("desktop.settings.editor.date_format.menu", Some(MODAL_ID))
+                .snapshot(
+                    ui::snap_id!("desktop.settings.editor.date_format.menu"),
+                    Some(MODAL_ID),
+                )
                 .occlude()
                 .w(px(176.0))
                 .p(px(6.0))
@@ -247,14 +286,18 @@ fn date_format_selector(
                     |(index, format)| {
                         let selected = format == current;
                         let marked = index == highlight;
-                        let item_id =
-                            format!("desktop.settings.editor.date_format.{}", format.as_str());
                         let label = date_format_label(format, journal);
                         let item_shell = weak_shell.clone();
                         let item_menu = menu.clone();
                         div()
-                            .id(SharedString::from(item_id.clone()))
-                            .snapshot(SharedString::from(item_id), Some(MODAL_ID))
+                            .id(("editor-date-format-opt", index))
+                            .snapshot(
+                                ui::snap_id!(
+                                    "desktop.settings.editor.date_format.{}",
+                                    format.as_str()
+                                ),
+                                Some(MODAL_ID),
+                            )
                             .snapshot_focused(marked)
                             .snapshot_text(label)
                             .h(px(30.0))
@@ -341,6 +384,8 @@ impl SettingsModal {
         let editor_settings = state.editor_settings;
         let weak_shell = self.shell.downgrade();
 
+        let menu = date_format_menu_state(window, app);
+        let auto_title_menu = menu.clone();
         let mut general_rows = vec![
             control_row(
                 t.new_doc_default_mode,
@@ -405,6 +450,9 @@ impl SettingsModal {
                             update_editor_setting(&auto_title_shell, app, |state| {
                                 state.editor_settings.auto_title_new_doc = enabled;
                             });
+                            if !enabled {
+                                close_date_format_if_open(&auto_title_menu, app);
+                            }
                         }),
                     )
                 },
@@ -414,7 +462,6 @@ impl SettingsModal {
         ];
 
         if editor_settings.auto_title_new_doc {
-            let menu = date_format_menu_state(window, app);
             general_rows.push(control_row(
                 t.rows.date_format,
                 t.rows.date_format_desc,
@@ -432,6 +479,10 @@ impl SettingsModal {
                 stacked,
                 palette,
             ));
+        } else if menu.read(app).open {
+            menu.update(app, |state, _| {
+                state.open = false;
+            });
         }
 
         general_rows.push(control_row(
@@ -548,6 +599,8 @@ mod tests {
             ("enter", false, 0, Some(MenuKey::Open)),
             ("space", false, 2, Some(MenuKey::Open)),
             ("down", false, 1, Some(MenuKey::Open)),
+            ("escape", false, 0, None),
+            ("escape", true, 1, Some(MenuKey::Close)),
             ("up", false, 1, None),
             ("down", true, 0, Some(MenuKey::Highlight(1))),
             ("down", true, last, Some(MenuKey::Highlight(last))),
@@ -565,5 +618,79 @@ mod tests {
                 "{key} open={open} highlight={highlight}"
             );
         }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn hiding_date_format_closes_open_menu_and_does_not_swallow_escape() {
+        use ui_tokens::ThemeMode;
+
+        use super::super::{Page, tests::Session};
+
+        let session = Session::new(1280, 800, ThemeMode::Light);
+        session.click(Page::Editor.id());
+        session.click("desktop.settings.editor.auto_title_new_doc");
+        session.click("desktop.settings.editor.date_format");
+        session.shell(|_, window, _| {
+            assert!(
+                window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key("desktop.settings.editor.date_format.menu")
+            );
+        });
+
+        // Moving focus off the date format selector closes the open menu immediately.
+        assert!(session.press_key("shift-tab"));
+        session.shell(|_, window, _| {
+            let elements = &window.frame_snapshot().elements;
+            assert!(elements["desktop.settings.editor.auto_title_new_doc"].focused);
+            assert!(!elements.contains_key("desktop.settings.editor.date_format.menu"));
+        });
+
+        // Re-open the menu, hide the row via `auto_title_new_doc = false`, and verify `open` resets.
+        session.click("desktop.settings.editor.date_format");
+        session.shell(|view, window, cx| {
+            assert!(
+                window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key("desktop.settings.editor.date_format.menu")
+            );
+            view.state.editor_settings.auto_title_new_doc = false;
+            cx.notify();
+        });
+        session.window.request_frame();
+        session.shell(|view, window, cx| {
+            let elements = &window.frame_snapshot().elements;
+            assert!(!elements.contains_key("desktop.settings.editor.date_format"));
+            assert!(!elements.contains_key("desktop.settings.editor.date_format.menu"));
+            view.state.editor_settings.auto_title_new_doc = true;
+            cx.notify();
+        });
+        session.window.request_frame();
+        session.shell(|_, window, _| {
+            let elements = &window.frame_snapshot().elements;
+            assert!(elements.contains_key("desktop.settings.editor.date_format"));
+            assert!(!elements.contains_key("desktop.settings.editor.date_format.menu"));
+        });
+
+        // Re-open, hide again, and verify the first Escape dismisses the modal rather than being swallowed.
+        session.click("desktop.settings.editor.date_format");
+        session.shell(|view, window, cx| {
+            assert!(
+                window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key("desktop.settings.editor.date_format.menu")
+            );
+            view.state.editor_settings.auto_title_new_doc = false;
+            cx.notify();
+        });
+        session.window.request_frame();
+        assert!(session.press_key("escape"));
+        session.shell(|view, _, _| {
+            assert!(view.state.modal.is_none());
+        });
     }
 }

@@ -32,6 +32,7 @@ impl SettingsModal {
         app: &mut App,
     ) -> Div {
         let id = prop.id.clone();
+        let id_hash = ui::hash(&id);
         let t = strings_for(&self.shell.read(app).state().display_language);
         let (kind_label, icon) = kind_meta(&prop.property_type);
         let display_name = prop
@@ -45,9 +46,7 @@ impl SettingsModal {
         let is_deleting = !readonly && snapshot.confirm_delete_id.as_deref() == Some(id.as_str());
 
         let mut row = div()
-            .id(SharedString::from(format!(
-                "desktop.settings.properties.item.{id}"
-            )))
+            .id(("settings-prop-item", id_hash))
             .snapshot(
                 ui::snap_id!("desktop.settings.properties.item.{id}"),
                 Some(MODAL_ID),
@@ -81,10 +80,9 @@ impl SettingsModal {
             );
 
         if is_renaming {
-            let rename_id_str = format!("desktop.settings.properties.rename.{id}");
             let rename_snap = ui::snap_id!("desktop.settings.properties.rename.{id}");
             let rename_input = keyed_input(
-                SharedString::from(rename_id_str),
+                ("settings-prop-rename", id_hash),
                 rename_snap,
                 &display_name,
                 "Property name",
@@ -142,7 +140,7 @@ impl SettingsModal {
                 );
             });
             let save_btn = small_action_button_dyn(
-                format!("desktop.settings.properties.rename_save.{id}"),
+                ("settings-prop-rename-save", id_hash).into(),
                 ui::snap_id!("desktop.settings.properties.rename_save.{id}"),
                 t.save,
                 true,
@@ -153,7 +151,7 @@ impl SettingsModal {
                 save_rename,
             );
             let cancel_btn = small_action_button_dyn(
-                format!("desktop.settings.properties.rename_cancel.{id}"),
+                ("settings-prop-rename-cancel", id_hash).into(),
                 ui::snap_id!("desktop.settings.properties.rename_cancel.{id}"),
                 t.cancel,
                 false,
@@ -204,16 +202,11 @@ impl SettingsModal {
                 .bg(palette.bg_elevated)
                 .border_1()
                 .border_color(palette.border);
-            for (vis_wire, vis_label) in VISIBILITIES {
+            for (vis_idx, (vis_wire, vis_label)) in VISIBILITIES.iter().copied().enumerate() {
                 let selected = current_show == vis_wire;
-                let vis_id = format!("desktop.settings.properties.vis.{id}.{vis_wire}");
+                let vis_id = ElementId::from(("settings-prop-vis", ui::hash(&(id_hash, vis_idx))));
                 let vis_snap = ui::snap_id!("desktop.settings.properties.vis.{id}.{vis_wire}");
-                let stop = focus_stop_named(
-                    ElementId::Name(SharedString::from(vis_id.clone())),
-                    stops,
-                    window,
-                    app,
-                );
+                let stop = focus_stop_named(vis_id.clone(), stops, window, app);
                 let focused = stop.handle.is_focused(window);
                 let keyboard = window.last_input_was_keyboard();
                 let click_focus = stop.handle.clone();
@@ -238,7 +231,7 @@ impl SettingsModal {
                 let key_stop = stop.clone();
                 vis_group = vis_group.child(
                     div()
-                        .id(SharedString::from(vis_id))
+                        .id(vis_id)
                         .snapshot(vis_snap, Some(MODAL_ID))
                         .snapshot_focused(focused)
                         .track_focus(&stop.handle)
@@ -294,7 +287,7 @@ impl SettingsModal {
 
             if !is_renaming {
                 let rename_btn = icon_action_button(
-                    format!("desktop.settings.properties.rename_btn.{id}"),
+                    ("settings-prop-rename-btn", id_hash).into(),
                     ui::snap_id!("desktop.settings.properties.rename_btn.{id}"),
                     icons::EDIT,
                     palette.text_secondary,
@@ -318,7 +311,7 @@ impl SettingsModal {
             }
 
             let delete_btn = icon_action_button(
-                format!("desktop.settings.properties.delete_btn.{id}"),
+                ("settings-prop-delete-btn", id_hash).into(),
                 ui::snap_id!("desktop.settings.properties.delete_btn.{id}"),
                 icons::DELETE,
                 palette.danger,
@@ -350,7 +343,7 @@ impl SettingsModal {
 
         if is_deleting {
             let confirm_del = small_action_button_dyn(
-                format!("desktop.settings.properties.delete_confirm.{id}"),
+                ("settings-prop-delete-confirm", id_hash).into(),
                 ui::snap_id!("desktop.settings.properties.delete_confirm.{id}"),
                 t.delete,
                 true,
@@ -384,7 +377,7 @@ impl SettingsModal {
                 }),
             );
             let cancel_del = small_action_button_dyn(
-                format!("desktop.settings.properties.delete_cancel.{id}"),
+                ("settings-prop-delete-cancel", id_hash).into(),
                 ui::snap_id!("desktop.settings.properties.delete_cancel.{id}"),
                 t.cancel,
                 false,
@@ -446,7 +439,7 @@ pub(super) fn small_action_button(
     on_press: Rc<dyn Fn(&mut Window, &mut App)>,
 ) -> Div {
     small_action_button_dyn(
-        id.to_owned(),
+        ElementId::Name(SharedString::new_static(id)),
         ui::snap_id!("{id}"),
         label,
         primary,
@@ -460,7 +453,7 @@ pub(super) fn small_action_button(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn small_action_button_dyn(
-    id: String,
+    id: ElementId,
     snapshot: ui::SnapshotId,
     label: &'static str,
     primary: bool,
@@ -470,12 +463,7 @@ pub(super) fn small_action_button_dyn(
     app: &mut App,
     on_press: Rc<dyn Fn(&mut Window, &mut App)>,
 ) -> Div {
-    let stop = focus_stop_named(
-        ElementId::Name(SharedString::from(id.clone())),
-        stops,
-        window,
-        app,
-    );
+    let stop = focus_stop_named(id.clone(), stops, window, app);
     let focused = stop.handle.is_focused(window);
     let keyboard = window.last_input_was_keyboard();
     let click_focus = stop.handle.clone();
@@ -483,7 +471,7 @@ pub(super) fn small_action_button_dyn(
     let key_stop = stop.clone();
     div().child(
         div()
-            .id(SharedString::from(id))
+            .id(id)
             .snapshot(snapshot, Some(MODAL_ID))
             .snapshot_focused(focused)
             .track_focus(&stop.handle)
@@ -549,7 +537,7 @@ pub(super) fn small_action_button_dyn(
 
 #[allow(clippy::too_many_arguments)]
 fn icon_action_button(
-    id: String,
+    id: ElementId,
     snapshot: ui::SnapshotId,
     icon: IconDef,
     color: ui::Hsla,
@@ -559,12 +547,7 @@ fn icon_action_button(
     app: &mut App,
     on_press: Rc<dyn Fn(&mut Window, &mut App)>,
 ) -> Div {
-    let stop = focus_stop_named(
-        ElementId::Name(SharedString::from(id.clone())),
-        stops,
-        window,
-        app,
-    );
+    let stop = focus_stop_named(id.clone(), stops, window, app);
     let focused = stop.handle.is_focused(window);
     let keyboard = window.last_input_was_keyboard();
     let click_focus = stop.handle.clone();
@@ -572,7 +555,7 @@ fn icon_action_button(
     let key_stop = stop.clone();
     div().child(
         div()
-            .id(SharedString::from(id))
+            .id(id)
             .snapshot(snapshot, Some(MODAL_ID))
             .snapshot_focused(focused)
             .track_focus(&stop.handle)

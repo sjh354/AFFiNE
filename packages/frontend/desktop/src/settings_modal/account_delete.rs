@@ -7,8 +7,7 @@ use affine_client::auth::AccountAccess;
 use affine_store::AccountScope;
 use ui::{
     App, Div, Entity, FocusHandle, FontWeight, InteractiveElement, KeyDownEvent, MouseButton,
-    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window,
-    div, px, svg,
+    ParentElement, Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, svg,
 };
 use ui_tokens::{ThemeMode, icons};
 
@@ -185,7 +184,7 @@ impl SettingsModal {
             .text_color(palette.text_secondary);
         let row = div()
             .id(ROW_ID)
-            .snapshot(ROW_ID, Some(MODAL_ID))
+            .snapshot(ui::snap_id!("{ROW_ID}"), Some(MODAL_ID))
             .snapshot_text(title)
             .relative()
             .flex()
@@ -272,7 +271,7 @@ fn footer_button(
 ) -> Stateful<Div> {
     let button = div()
         .id(id)
-        .snapshot(id, Some(FOOTER_ID))
+        .snapshot(ui::snap_id!("{id}"), Some(FOOTER_ID))
         .snapshot_text(label)
         .snapshot_focused(handle.is_focused(window))
         .flex()
@@ -378,7 +377,7 @@ pub(super) fn render_delete_account_overlay(
     let panel_bg = rgba_to_hsla(tokens.background_overlay_panel);
     let mut body = div().flex().flex_col().gap(px(12.0));
     let mut footer = div()
-        .snapshot(FOOTER_ID, Some(DIALOG_ID))
+        .snapshot(ui::snap_id!("{FOOTER_ID}"), Some(DIALOG_ID))
         .flex()
         .flex_wrap()
         .gap(px(20.0))
@@ -388,7 +387,7 @@ pub(super) fn render_delete_account_overlay(
     let (title, description): (String, String) = match stage {
         Stage::Confirm { error } => {
             let input = keyed_input(
-                SharedString::from(format!("{INPUT_ID}.{generation}")),
+                (INPUT_ID, generation),
                 ui::snap_id!("{INPUT_ID}"),
                 "",
                 c.delete_placeholder,
@@ -421,7 +420,7 @@ pub(super) fn render_delete_account_overlay(
                 .child(input)
                 .children(error.map(|text| {
                     error_line(
-                        "desktop.settings.account.delete_confirm.error",
+                        ui::snap_id!("desktop.settings.account.delete_confirm.error"),
                         text,
                         palette,
                     )
@@ -504,7 +503,7 @@ pub(super) fn render_delete_account_overlay(
 
     let close = div()
         .id(CLOSE_ID)
-        .snapshot(CLOSE_ID, Some(DIALOG_ID))
+        .snapshot(ui::snap_id!("{CLOSE_ID}"), Some(DIALOG_ID))
         .snapshot_focused(buttons.close.is_focused(window))
         .track_focus(&buttons.close)
         .absolute()
@@ -534,7 +533,7 @@ pub(super) fn render_delete_account_overlay(
     let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
     let mut card = div()
         .id(DIALOG_ID)
-        .snapshot(DIALOG_ID, Some("desktop.shell.root"))
+        .snapshot(ui::snap_id!("{DIALOG_ID}"), Some("desktop.shell.root"))
         .snapshot_text(title.clone())
         .relative()
         .w(px((width - 20.0).clamp(0.0, 480.0)))
