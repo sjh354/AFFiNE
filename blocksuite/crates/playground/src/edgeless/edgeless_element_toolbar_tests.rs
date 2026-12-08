@@ -944,4 +944,289 @@ mod toolbar_regressions {
             assert!(!after.elements.contains_key(&panel));
         }
     }
+
+    #[test]
+    fn connector_toolbar_is_compact_and_clears_adjacent_nodes_and_note_cards() {
+        use std::path::PathBuf;
+
+        use blocksuite_playground_doc::{
+            read::{StrokeStyle, SurfaceElementKind},
+            schema::{BlockSpec, ConnectorEndpointSpec, ParagraphType, SurfaceElementSpec},
+            session::PageDocSession,
+        };
+        use ui::{AppContext, audit_frame_snapshot};
+
+        use crate::theme::PlaygroundTheme;
+
+        let overlaps = |a: ui::SnapshotRect, b: ui::SnapshotRect| {
+            a.x < b.x + b.width
+                && a.x + a.width > b.x
+                && a.y < b.y + b.height
+                && a.y + a.height > b.y
+        };
+
+        for (theme, tag) in [
+            (PlaygroundTheme::Light, "light"),
+            (PlaygroundTheme::Dark, "dark"),
+        ] {
+            let platform = ui::HeadlessPlatform::new(1280, 800, 1.0);
+            let app = ui::Application::with_platform(platform.clone()).run_embedded(|cx| {
+                crate::register_bundled_fonts(cx).unwrap();
+            });
+            let win = app
+                .update(|cx| {
+                    cx.open_window(ui::WindowOptions::default(), |_window, cx| {
+                        cx.new(|cx| {
+                            crate::PlaygroundView::with_options(
+                                crate::PlaygroundOptions {
+                                    mode: crate::PlaygroundMode::Edgeless,
+                                    theme,
+                                    ..Default::default()
+                                },
+                                cx,
+                            )
+                        })
+                    })
+                })
+                .unwrap();
+            let hw = platform.windows().into_iter().next().unwrap();
+
+            // Seed a clean Edgeless diagram with stacked nodes and a side Note card:
+            // `AppSidebar` above, `Workbench` below, a `Note` card to the right,
+            // and a labeled `"Route"` connector between the two nodes.
+            app.update(|cx| {
+                win.update(cx, |v, _, cx| {
+                    let mut doc = crate::DocState::new("conn-toolbar-test", 76).unwrap();
+                    doc.workspace
+                        .create_page(crate::HOME_PAGE_ID, "Diagram", 1)
+                        .unwrap();
+                    let page = doc.workspace.ensure_page(crate::HOME_PAGE_ID).unwrap();
+                    page.add_block(
+                        "root",
+                        BlockSpec::Page {
+                            title: "Diagram".into(),
+                        },
+                        None,
+                        None,
+                        1,
+                    )
+                    .unwrap();
+                    page.add_block("surf", BlockSpec::Surface, Some("root"), None, 2)
+                        .unwrap();
+                    page.add_block(
+                        "note-side",
+                        BlockSpec::Note {
+                            xywh: Some(PageDocSession::format_xywh([460.0, 110.0, 420.0, 380.0])),
+                        },
+                        Some("root"),
+                        None,
+                        3,
+                    )
+                    .unwrap();
+                    page.add_block(
+                        "note-p1",
+                        BlockSpec::Paragraph {
+                            paragraph_type: ParagraphType::H1,
+                            text: "Architecture Notes".into(),
+                        },
+                        Some("note-side"),
+                        None,
+                        4,
+                    )
+                    .unwrap();
+                    page.add_surface_element(
+                        "surf",
+                        "node-sidebar",
+                        "a0",
+                        SurfaceElementSpec::Shape {
+                            shape_type: "rect".into(),
+                            xywh: PageDocSession::format_xywh([180.0, 140.0, 180.0, 72.0]),
+                            seed: 1,
+                            filled: true,
+                            text: Some("AppSidebar".into()),
+                        },
+                        5,
+                    )
+                    .unwrap();
+                    page.add_surface_element(
+                        "surf",
+                        "node-target",
+                        "a1",
+                        SurfaceElementSpec::Shape {
+                            shape_type: "rect".into(),
+                            xywh: PageDocSession::format_xywh([180.0, 310.0, 180.0, 72.0]),
+                            seed: 2,
+                            filled: true,
+                            text: Some("Workbench".into()),
+                        },
+                        6,
+                    )
+                    .unwrap();
+                    page.add_surface_element(
+                        "surf",
+                        "conn-route",
+                        "a2",
+                        SurfaceElementSpec::Connector {
+                            source: ConnectorEndpointSpec::element(
+                                "node-sidebar",
+                                Some([0.5, 1.0]),
+                            ),
+                            target: ConnectorEndpointSpec::element("node-target", Some([0.5, 0.0])),
+                            mode: 1,
+                            seed: 3,
+                            text: Some("Route".into()),
+                            label_xywh: None,
+                        },
+                        7,
+                    )
+                    .unwrap();
+                    v.set_document(doc, cx);
+                    v.set_edgeless_camera(0.0, 0.0, 1.0, cx);
+                })
+            })
+            .unwrap();
+            hw.request_frame();
+
+            // Select the labeled `"Route"` connector.
+            app.update(|cx| {
+                win.update(cx, |v, _, cx| {
+                    v.edgeless_set_selection(["conn-route".into()], cx);
+                })
+            })
+            .unwrap();
+            hw.request_frame();
+
+            let snap = app
+                .update(|cx| win.update(cx, |_, w, _| w.frame_snapshot().clone()))
+                .unwrap();
+            let viols = audit_frame_snapshot(&snap);
+            assert!(
+                viols.is_empty(),
+                "connector toolbar ({tag}) audit violations: {viols:#?}"
+            );
+            let tb = snap
+                .elements
+                .get("chrome.edgeless_element_toolbar")
+                .expect("connector toolbar must mount")
+                .bounds;
+            // Compact JS 0.27.5 layout: <= 390px wide (down from ~596px with wide text pills).
+            assert!(
+                tb.width <= 390.0,
+                "labeled connector toolbar ({tag}) is too wide: {} px",
+                tb.width
+            );
+            assert!(
+                snap.elements
+                    .contains_key("chrome.edgeless_element_toolbar.stroke")
+            );
+            assert!(
+                snap.elements
+                    .contains_key("chrome.edgeless_element_toolbar.connector_mode")
+            );
+            assert!(
+                snap.elements
+                    .contains_key("chrome.edgeless_element_toolbar.connector_caps")
+            );
+            assert!(
+                !snap
+                    .elements
+                    .contains_key("chrome.edgeless_element_toolbar.stroke_width"),
+                "connector stroke width belongs inside Stroke color picker popover"
+            );
+            assert!(
+                !snap
+                    .elements
+                    .contains_key("chrome.edgeless_element_toolbar.stroke_style"),
+                "connector stroke style belongs inside Stroke color picker popover"
+            );
+
+            // Toolbar must NOT overlap `AppSidebar`, `Workbench`, the adjacent Note card,
+            // or the selected `"Route"` connector and its label!
+            let sidebar = snap.elements["edgeless.surface.node-sidebar"].bounds;
+            let target = snap.elements["edgeless.surface.node-target"].bounds;
+            let note = snap.elements["edgeless.note.note-side"].bounds;
+            let conn = snap.elements["edgeless.surface.conn-route"].bounds;
+            assert!(
+                !overlaps(tb, sidebar),
+                "connector toolbar ({tag}) {tb:?} must not cover AppSidebar node {sidebar:?}"
+            );
+            assert!(
+                !overlaps(tb, target),
+                "connector toolbar ({tag}) {tb:?} must not cover target node {target:?}"
+            );
+            assert!(
+                !overlaps(tb, note),
+                "connector toolbar ({tag}) {tb:?} must not overlap adjacent Note card {note:?}"
+            );
+            assert!(
+                !overlaps(tb, conn),
+                "connector toolbar ({tag}) {tb:?} must not cover selected Route connector {conn:?}"
+            );
+
+            if let Ok(dir) = std::env::var("EDGELESS_EVIDENCE_DIR") {
+                let out_dir = PathBuf::from(&dir);
+                std::fs::create_dir_all(&out_dir).unwrap();
+                let img = app
+                    .update(|cx| win.update(cx, |_, window, _| window.render_to_image()))
+                    .unwrap()
+                    .expect("render_to_image failed");
+                img.save(out_dir.join(format!("connector-toolbar-{tag}.png")))
+                    .expect("save png failed");
+            }
+
+            // Opening Stroke color picker reveals embedded 0.27.5 line styles & widths and updates CRDT.
+            app.update(|cx| {
+                win.update(cx, |v, _, cx| {
+                    v.apply_edgeless_element_action(
+                        EdgelessElementAction::ToggleColorPicker(ElementColorSlot::Stroke),
+                        cx,
+                    );
+                })
+            })
+            .unwrap();
+            hw.request_frame();
+            let pop_snap = app
+                .update(|cx| win.update(cx, |_, w, _| w.frame_snapshot().clone()))
+                .unwrap();
+            assert!(
+                audit_frame_snapshot(&pop_snap).is_empty(),
+                "stroke popover ({tag}) audit failed"
+            );
+            for key in [
+                "chrome.edgeless_element_toolbar.sub.style_solid",
+                "chrome.edgeless_element_toolbar.sub.style_dash",
+                "chrome.edgeless_element_toolbar.sub.style_none",
+                "chrome.edgeless_element_toolbar.sub.lw_2",
+                "chrome.edgeless_element_toolbar.sub.lw_8",
+            ] {
+                assert!(
+                    pop_snap.elements.contains_key(key),
+                    "missing connector line-style control `{key}` in stroke popover ({tag})"
+                );
+            }
+            app.update(|cx| {
+                win.update(cx, |v, _, cx| {
+                    v.apply_edgeless_element_action(
+                        EdgelessElementAction::SetStrokeStyle(StrokeStyle::Dash),
+                        cx,
+                    );
+                    v.apply_edgeless_element_action(EdgelessElementAction::SetStrokeWidth(8.0), cx);
+                })
+            })
+            .unwrap();
+            hw.request_frame();
+            app.update(|cx| {
+                win.update(cx, |v, _, _| {
+                    let (_, el) =
+                        find_surface_element(v.snapshot.as_ref().unwrap(), "conn-route").unwrap();
+                    let SurfaceElementKind::Connector(c) = &el.kind else {
+                        panic!("expected connector");
+                    };
+                    assert_eq!(c.stroke_style, StrokeStyle::Dash);
+                    assert!((c.stroke_width - 8.0).abs() < 0.01);
+                })
+            })
+            .unwrap();
+        }
+    }
 }

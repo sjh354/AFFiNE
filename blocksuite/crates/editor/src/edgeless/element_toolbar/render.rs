@@ -17,6 +17,9 @@ use super::{
     SpatialItemKind,
     bar_items::append_per_type_items,
     color_popover::build_color_picker_pill,
+    placement::{
+        is_connector_only_selection, place_connector_toolbar_avoiding_obstacles, rects_overlap,
+    },
     popovers::{build_sub_menu_pill, frame_title_clear_top, place_toolbar_rect},
     summarize_element_toolbar,
     widgets::{
@@ -75,13 +78,13 @@ impl ToolbarRow {
 const PAGE_NOTE_HEADER_HEIGHT: f32 = 48.0;
 const PAGE_NOTE_HEADER_GAP: f32 = 4.0;
 
-/// The Page Note header uses the first Page-visible root note and the painted note geometry.
-fn selected_page_note_header(
+/// Primary Page-visible root note header in screen coordinates, together with its block id.
+fn primary_page_note_header(
     snapshot: &PageSnapshot,
     authoring: &EdgelessAuthoringState,
     camera: EdgelessCamera,
     viewport: FlowRect,
-) -> Option<FlowRect> {
+) -> Option<(String, FlowRect)> {
     let note = snapshot.root.as_ref()?.children.iter().find(|node| {
         matches!(node.content, BlockContent::Note { .. }) && !node.is_edgeless_only()
     })?;
@@ -89,13 +92,6 @@ fn selected_page_note_header(
         .painted_items
         .iter()
         .find(|item| item.kind == SpatialItemKind::Note && item.id == note.id)?;
-    let selected_parent = item
-        .parent_group_id
-        .as_deref()
-        .is_some_and(|id| authoring.selection.contains(id));
-    if !authoring.selection.contains(&note.id) && !selected_parent {
-        return None;
-    }
     let origin = point(px(0.0), px(0.0));
     let tl = camera.world_to_screen(point(px(item.rect.x), px(item.rect.y)), origin);
     let w = item.rect.w * camera.zoom;
@@ -121,18 +117,50 @@ fn selected_page_note_header(
         body.y - height - PAGE_NOTE_HEADER_GAP * unit
     };
     let header = FlowRect::new(body.x, top, w, height);
-    rects_overlap(header, viewport).then_some(header)
+    rects_overlap(header, viewport).then(|| (note.id.clone(), header))
 }
 
-fn rects_overlap(a: FlowRect, b: FlowRect) -> bool {
-    a.x < b.right() && a.right() > b.x && a.y < b.bottom() && a.bottom() > b.y
+/// The Page Note header uses the first Page-visible root note and the painted note geometry.
+fn selected_page_note_header(
+    snapshot: &PageSnapshot,
+    authoring: &EdgelessAuthoringState,
+    camera: EdgelessCamera,
+    viewport: FlowRect,
+) -> Option<FlowRect> {
+    let (note_id, header) = primary_page_note_header(snapshot, authoring, camera, viewport)?;
+    let item = authoring
+        .painted_items
+        .iter()
+        .find(|item| item.kind == SpatialItemKind::Note && item.id == note_id)?;
+    let selected_parent = item
+        .parent_group_id
+        .as_deref()
+        .is_some_and(|id| authoring.selection.contains(id));
+    (authoring.selection.contains(&note_id) || selected_parent).then_some(header)
 }
 
+#[cfg(test)]
 fn place_element_toolbar(
+    authoring: &EdgelessAuthoringState,
+    camera: EdgelessCamera,
+    anchor: FlowRect,
+    header: Option<FlowRect>,
+    viewport: FlowRect,
+    width: f32,
+    is_locked: bool,
+) -> Option<PlacedPopover> {
+    place_element_toolbar_inner(
+        authoring, camera, anchor, header, None, viewport, width, is_locked,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn place_element_toolbar_inner(
     authoring: &EdgelessAuthoringState,
     camera: EdgelessCamera,
     mut anchor: FlowRect,
     header: Option<FlowRect>,
+    unselected_page_note_header: Option<FlowRect>,
     viewport: FlowRect,
     width: f32,
     is_locked: bool,
@@ -144,7 +172,7 @@ fn place_element_toolbar(
         anchor.y = header.y;
     }
     let vp_origin = point(px(0.0), px(0.0));
-    let placed = place_toolbar_rect(
+    let mut placed = place_toolbar_rect(
         authoring,
         camera,
         vp_origin,
@@ -153,6 +181,17 @@ fn place_element_toolbar(
         viewport,
         is_locked,
     );
+    if is_connector_only_selection(authoring) {
+        placed = place_connector_toolbar_avoiding_obstacles(
+            authoring,
+            camera,
+            placed,
+            anchor,
+            viewport,
+            width,
+            unselected_page_note_header,
+        );
+    }
     let Some(header) = header.filter(|header| rects_overlap(*header, placed.rect)) else {
         return Some(placed);
     };
@@ -268,6 +307,11 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
     let bottom_pad = if has_quick_connect { 38.0 } else { 0.0 };
     let vp_rect = FlowRect::new(0.0, 0.0, viewport_width, viewport_height);
     let header = selected_page_note_header(snapshot, authoring, camera, vp_rect);
+    let unselected_note_header = if header.is_none() {
+        primary_page_note_header(snapshot, authoring, camera, vp_rect).map(|(_, rect)| rect)
+    } else {
+        None
+    };
     let anchor = FlowRect::new(
         f32::from(tl.x),
         f32::from(tl.y) - top_pad,
@@ -275,11 +319,12 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
         (f32::from(br.y) - f32::from(tl.y)).max(2.0) + top_pad + bottom_pad,
     );
     let place = |width| {
-        place_element_toolbar(
+        place_element_toolbar_inner(
             authoring,
             camera,
             anchor,
             header,
+            unselected_note_header,
             vp_rect,
             width,
             summary.is_locked,
@@ -333,7 +378,13 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
     }
 
     let compact = viewport_width <= 560.0;
-    let gap = if compact { 6.0 } else { BAR_GAP };
+    let gap = if summary.has_connector_props {
+        4.0
+    } else if compact {
+        6.0
+    } else {
+        BAR_GAP
+    };
     let mut row = ToolbarRow {
         width: 0.0,
         gap,

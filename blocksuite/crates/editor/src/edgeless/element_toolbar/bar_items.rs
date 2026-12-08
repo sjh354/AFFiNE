@@ -289,7 +289,9 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
         row.color(ElementColorSlot::Stroke, BTN_SIZE, button);
     }
 
-    if summary.has_stroke_style {
+    // For connectors, stroke style and line width live inside the Stroke color picker popover
+    // (matching BlockSuite `0.27.5` `connector/toolbar/config.ts` `<edgeless-line-styles-panel>`).
+    if summary.has_stroke_style && !summary.has_connector_props {
         row.push(
             BTN_SIZE,
             stroke_style_btn(
@@ -302,7 +304,7 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
         );
     }
 
-    if summary.has_stroke_width {
+    if summary.has_stroke_width && !summary.has_connector_props {
         row.submenu(
             ElementSubMenu::LineWidth,
             44.0,
@@ -365,14 +367,13 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
 
         row.submenu(
             ElementSubMenu::ConnectorCaps,
-            48.0,
-            text_action_btn(
+            BTN_SIZE,
+            icon_action_btn(
                 "el-tb-conn-caps",
                 "chrome.edgeless_element_toolbar.connector_caps",
-                "Caps",
-                48.0,
+                "Endpoints",
+                "EndPointArrowIcon",
                 open_sub == Some(ElementSubMenu::ConnectorCaps),
-                true,
                 show_tooltips,
                 palette,
                 EdgelessElementAction::ToggleSubMenu(ElementSubMenu::ConnectorCaps),
@@ -414,7 +415,8 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
     }
 
     if let Some(style) = &summary.typography {
-        let [family_width, weight_width] = font_trigger_widths(compact);
+        let compact_typography = compact || summary.has_connector_props;
+        let [family_width, weight_width] = font_trigger_widths(compact_typography);
         for (menu, id, label, tooltip, icon, width) in [
             (
                 ElementSubMenu::FontFamily,
@@ -438,7 +440,7 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
             row.submenu(
                 menu,
                 width,
-                match (compact, menu) {
+                match (compact_typography, menu) {
                     (true, ElementSubMenu::FontFamily) => icon_action_btn(
                         id,
                         "chrome.edgeless_element_toolbar.font_family",

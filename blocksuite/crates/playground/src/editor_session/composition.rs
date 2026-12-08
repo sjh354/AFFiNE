@@ -609,9 +609,19 @@ impl PlaygroundView {
         );
         let outside_code = marks.get("code") != Some(&Any::True);
         // A `/` typed at a caret in paragraph or list text, outside inline code, opens
-        // the slash menu at that character.
-        let slash = (text == "/" && sel.empty() && is_rich_block && outside_code)
-            .then(|| (id.clone(), start.offset()));
+        // the slash menu at that character. Batch insertions (such as browser `insertText`
+        // or IME commits of `"/table"`) also trigger when `/` sits at block start or right
+        // after whitespace and is followed by a valid slash query.
+        let slash = if sel.empty() && is_rich_block && outside_code {
+            Self::typed_slash_trigger_offset(
+                layout.blocks[a].body.plain.as_str(),
+                start.offset(),
+                text,
+            )
+            .map(|(offset, batch_query)| (id.clone(), offset, batch_query))
+        } else {
+            None
+        };
 
         // Double-bracket `[[` or `【【` trigger converts to `@` and opens the linked-doc menu.
         let double_bracket_convert: Option<(u64, u64)> =
@@ -738,8 +748,8 @@ impl PlaygroundView {
         self.editor.last_typing = (!cross).then_some(now);
         self.editor.preedit = None;
         self.did_edit(commit, (!cross).then_some(&id), w, cx);
-        if let Some((block_id, offset)) = slash {
-            self.open_typed_slash_menu(block_id, offset, cx);
+        if let Some((block_id, offset, require_match)) = slash {
+            self.open_typed_slash_menu(block_id, offset, require_match, cx);
         }
         if let Some((block_id, offset)) = linked_doc {
             self.open_typed_linked_doc_menu(block_id, offset, cx);

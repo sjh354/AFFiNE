@@ -1,6 +1,7 @@
 //! Multi-column dual-theme color palette popover with 1.5 px brand selection ring and
 //! custom `#RRGGBB` input for `chrome.edgeless_element_toolbar`.
 
+use blocksuite_playground_doc::read::StrokeStyle;
 use ui::{
     AnyElement, BorderStyle, Bounds, ClickEvent, Context, Corners, Edges, FontWeight, MouseButton,
     SharedString, canvas, div, point, prelude::*, px, size,
@@ -13,7 +14,7 @@ use crate::{
 };
 
 use super::{
-    EDGELESS_VIEWPORT_ID, EdgelessAuthoringState, EdgelessElementAction,
+    BRUSH_LINE_WIDTHS, EDGELESS_VIEWPORT_ID, EdgelessAuthoringState, EdgelessElementAction,
     EdgelessElementToolbarHost, ElementColorSlot, ElementToolbarSummary,
     color_value_matches_swatch, palette_for_slot, parse_custom_hex_color,
     widgets::{ColorDotTokens, isolate_floating_chrome, paint_color_dot, toolbar_chrome_tokens},
@@ -44,12 +45,26 @@ pub(super) fn build_color_picker_pill<V: EdgelessElementToolbarHost>(
     const CUSTOM_ROW_H: f32 = 26.0;
     const CUSTOM_ROW_GAP: f32 = 8.0;
 
+    let show_connector_line_styles =
+        slot == ElementColorSlot::Stroke && summary.has_connector_props;
+    const LINE_STYLES_ROW_H: f32 = 24.0;
+    const LINE_STYLES_EXTRA_H: f32 = 2.0 * LINE_STYLES_ROW_H + 17.0;
+
     let rows = swatches.len().div_ceil(cols);
     let cols = cols.min(swatches.len());
     let grid_w = cols as f32 * cell + cols.saturating_sub(1) as f32 * gap;
     let grid_h = rows as f32 * cell + rows.saturating_sub(1) as f32 * gap;
     let sub_w = (grid_w + 2.0 * PAD + 2.0).max(176.0);
-    let sub_h = grid_h + CUSTOM_ROW_GAP + CUSTOM_ROW_H + 2.0 * PAD + 2.0;
+    let sub_h = grid_h
+        + CUSTOM_ROW_GAP
+        + CUSTOM_ROW_H
+        + 2.0 * PAD
+        + 2.0
+        + if show_connector_line_styles {
+            LINE_STYLES_EXTRA_H
+        } else {
+            0.0
+        };
 
     let vp_rect = FlowRect::new(0.0, 0.0, viewport_width, viewport_height);
     let placed_sub = place_popover(
@@ -89,6 +104,124 @@ pub(super) fn build_color_picker_pill<V: EdgelessElementToolbarHost>(
         "chrome.edgeless_element_toolbar.color_picker",
         Some(EDGELESS_VIEWPORT_ID),
     );
+
+    if show_connector_line_styles {
+        let mut style_row = div()
+            .h(px(LINE_STYLES_ROW_H))
+            .flex()
+            .items_center()
+            .gap(px(4.0));
+        for (id, label, style) in [
+            ("solid", "Solid", StrokeStyle::Solid),
+            ("dash", "Dash", StrokeStyle::Dash),
+            ("none", "None", StrokeStyle::None),
+        ] {
+            let active = summary.stroke_style == style;
+            let text_col = if active {
+                brand_col
+            } else {
+                palette.text_primary
+            };
+            style_row = style_row.child(
+                div()
+                    .id(SharedString::from(format!("el-tb-conn-style-{id}")))
+                    .flex_1()
+                    .h(px(LINE_STYLES_ROW_H))
+                    .rounded(px(4.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(TYPOGRAPHY.font_xs_px))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(text_col)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
+                    .when(active, |el| el.bg(hover_bg))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.edgeless_element_action(
+                            EdgelessElementAction::SetStrokeStyle(style),
+                            window,
+                            cx,
+                        );
+                    }))
+                    .snapshot(
+                        format_args!("chrome.edgeless_element_toolbar.sub.style_{id}"),
+                        Some("chrome.edgeless_element_toolbar.color_picker"),
+                    )
+                    .snapshot_text(label)
+                    .child(label),
+            );
+        }
+        let mut width_row = div()
+            .h(px(LINE_STYLES_ROW_H))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(4.0));
+        let icon_col = palette.icon;
+        for (idx, &w_val) in BRUSH_LINE_WIDTHS.iter().enumerate() {
+            let active = (summary.stroke_width - w_val).abs() < 0.5;
+            let dot_px = 4.5 + idx as f32 * 1.8;
+            let w_int = w_val.round() as i32;
+            width_row = width_row.child(
+                div()
+                    .id(SharedString::from(format!("el-tb-conn-lw-{w_int}")))
+                    .w(px(24.0))
+                    .h(px(24.0))
+                    .rounded(px(4.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
+                    .when(active, |el| el.bg(hover_bg))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.edgeless_element_action(
+                            EdgelessElementAction::SetStrokeWidth(w_val),
+                            window,
+                            cx,
+                        );
+                    }))
+                    .snapshot(
+                        format_args!("chrome.edgeless_element_toolbar.sub.lw_{w_int}"),
+                        Some("chrome.edgeless_element_toolbar.color_picker"),
+                    )
+                    .snapshot_text(format_args!("{w_int}px"))
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, _| {
+                                let cx_b =
+                                    f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+                                let cy_b = f32::from(bounds.origin.y)
+                                    + f32::from(bounds.size.height) * 0.5;
+                                let r = dot_px * 0.5;
+                                window.paint_quad(
+                                    ui::fill(
+                                        Bounds::new(
+                                            point(px(cx_b - r), px(cy_b - r)),
+                                            size(px(dot_px), px(dot_px)),
+                                        ),
+                                        if active { brand_col } else { icon_col },
+                                    )
+                                    .corner_radii(px(r)),
+                                );
+                            },
+                        )
+                        .w(px(24.0))
+                        .h(px(24.0)),
+                    ),
+            );
+        }
+        sub = sub
+            .child(style_row)
+            .child(width_row)
+            .child(div().w_full().h(px(0.5)).bg(border_col));
+    }
 
     let mut grid = div().flex().flex_col().gap(px(gap));
     for row_chunk in swatches.chunks(cols) {

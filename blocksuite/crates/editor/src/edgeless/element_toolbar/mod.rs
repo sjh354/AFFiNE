@@ -9,6 +9,7 @@ mod media_toolbar;
 mod more_menu;
 mod note_style_panel;
 mod palettes;
+mod placement;
 mod popovers;
 mod render;
 mod summary;

@@ -2068,4 +2068,188 @@ mod tests {
             table_screen_bottom
         );
     }
+
+    #[test]
+    fn batch_insert_text_slash_table_triggers_menu_and_rejects_urls_and_paths() {
+        let enter = KeyDownEvent {
+            keystroke: Keystroke {
+                key: "enter".to_string(),
+                ..Default::default()
+            },
+            is_held: false,
+            prefer_character_input: false,
+        };
+
+        let make_doc = || {
+            let session = open(1280, 900, PlaygroundTheme::Light);
+            session.app.update(|cx| {
+                session
+                    .window
+                    .update(cx, |v, _, cx| {
+                        let page = v.page_mut().unwrap();
+                        let snap = page.read_page_snapshot().unwrap();
+                        let root = snap.root.as_ref().unwrap();
+                        let note_id = root
+                            .children
+                            .iter()
+                            .find(|c| c.is_page_visible_note())
+                            .unwrap()
+                            .id
+                            .clone();
+                        let mut t = 2000u64;
+                        for child in &root
+                            .children
+                            .iter()
+                            .find(|c| c.id == note_id)
+                            .unwrap()
+                            .children
+                        {
+                            t += 1;
+                            let _ = page.delete_block_subtree(&note_id, &child.id, t);
+                        }
+                        page.add_block(
+                            "p-batch",
+                            BlockSpec::Paragraph {
+                                paragraph_type: ParagraphType::Text,
+                                text: String::new(),
+                            },
+                            Some(&note_id),
+                            None,
+                            t + 1,
+                        )
+                        .unwrap();
+                        v.refresh_document();
+                        cx.notify();
+                    })
+                    .unwrap();
+            });
+            let _ = session.frame();
+            session.overlay(OverlayEvent::SetSelection(Some(ActiveSelection::caret(
+                "p-batch", 0,
+            ))));
+            let _ = session.frame();
+            session
+        };
+
+        // 1. Single-call `insertText("/table")` and two-call `"/"` + `"table"` both open the
+        //    Slash menu with query `"table"`, and `Enter` inserts `affine:table` with no residual
+        //    `/table` text. Also cover whitespace-prefixed `"hello /table"`.
+        for (chunks, expected_remaining_text) in [
+            (&["/table"][..], None),
+            (&["/", "table"][..], None),
+            (&["hello /table"][..], Some("hello ")),
+        ] {
+            let session = make_doc();
+            session.app.update(|cx| {
+                session
+                    .window
+                    .update(cx, |v, w, cx| {
+                        for chunk in chunks {
+                            v.replace_text_in_range(None, chunk, w, cx);
+                        }
+                        let menu = v
+                            .overlays()
+                            .slash_menu()
+                            .expect("slash menu must open on typed /table");
+                        assert_eq!(menu.query, "table", "chunks={chunks:?}");
+                        assert!(menu.query_in_document);
+                        v.editor_key_down(&enter, w, cx);
+                    })
+                    .unwrap();
+            });
+            let frame = session.frame();
+            assert!(
+                !frame.elements.contains_key("overlay.slash_menu"),
+                "slash menu must close after Enter for {chunks:?}"
+            );
+            let (has_table, has_slash_residue, kept_text) = session.app.update(|cx| {
+                session
+                    .window
+                    .update(cx, |v, _, _| {
+                        let snap = v.page_snapshot().unwrap();
+                        let root = snap.root.as_ref().unwrap();
+                        let has_table = root.walk().any(|n| n.flavour == "affine:table");
+                        let has_slash_residue = root.walk().any(|n| match &n.content {
+                            BlockContent::Paragraph { text, .. }
+                            | BlockContent::List { text, .. } => text.plain.contains("/table"),
+                            _ => false,
+                        });
+                        let kept_text = snap.block("p-batch").and_then(|n| match &n.content {
+                            BlockContent::Paragraph { text, .. } => Some(text.plain.clone()),
+                            _ => None,
+                        });
+                        (has_table, has_slash_residue, kept_text)
+                    })
+                    .unwrap()
+            });
+            assert!(has_table, "chunks={chunks:?} must insert affine:table");
+            assert!(
+                !has_slash_residue,
+                "chunks={chunks:?} must not leave residual /table in body"
+            );
+            assert_eq!(
+                kept_text.as_deref(),
+                expected_remaining_text,
+                "chunks={chunks:?}"
+            );
+        }
+
+        // 2. Batch `insertText("/h1")` + `Enter` converts the paragraph into Heading 1 cleanly.
+        let h1_session = make_doc();
+        h1_session.app.update(|cx| {
+            h1_session
+                .window
+                .update(cx, |v, w, cx| {
+                    v.replace_text_in_range(None, "/h1", w, cx);
+                    assert_eq!(
+                        v.overlays().slash_menu().map(|m| m.query.as_str()),
+                        Some("h1")
+                    );
+                    v.editor_key_down(&enter, w, cx);
+                })
+                .unwrap();
+        });
+        let _ = h1_session.frame();
+        let is_clean_h1 = h1_session.app.update(|cx| {
+            h1_session
+                .window
+                .update(cx, |v, _, _| {
+                    matches!(
+                        &v.page_snapshot().unwrap().block("p-batch").unwrap().content,
+                        BlockContent::Paragraph {
+                            kind: ParagraphType::H1,
+                            text,
+                            ..
+                        } if text.plain.is_empty()
+                    )
+                })
+                .unwrap()
+        });
+        assert!(is_clean_h1, "batch /h1 + Enter must convert to empty H1");
+
+        // 3. Negative table-driven cases: URLs, mid-word paths, leading-space `/ `, and
+        //    unmatched path strings must NOT open the Slash menu.
+        for negative in [
+            "https://example.com",
+            "https://example.com/table",
+            "foo/bar",
+            "foo/table",
+            "/ ",
+            "/etc",
+        ] {
+            let session = make_doc();
+            session.app.update(|cx| {
+                session
+                    .window
+                    .update(cx, |v, w, cx| {
+                        v.replace_text_in_range(None, negative, w, cx);
+                        assert!(
+                            v.overlays().slash_menu().is_none(),
+                            "negative input `{negative}` must not trigger Slash menu"
+                        );
+                    })
+                    .unwrap();
+            });
+        }
+    }
 }

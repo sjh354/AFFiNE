@@ -47,11 +47,51 @@ fn default_database_spec() -> DatabaseSpec {
 }
 
 impl PlaygroundView {
-    /// The editor typed a `/` into paragraph or list text: open the slash menu on it.
+    /// Resolve a typed `/` trigger offset in `inserted` when inserting at UTF-16 `start_offset`
+    /// in `plain`. Returns `(slash_utf16_offset, require_match)`: a bare `"/"` always opens the
+    /// full menu, while a multi-character insertion (e.g. `"/table"` or `" /h1"`) only triggers
+    /// when `/` starts the block or follows whitespace and carries a valid single-line query.
+    pub(crate) fn typed_slash_trigger_offset(
+        plain: &str,
+        start_offset: u64,
+        inserted: &str,
+    ) -> Option<(u64, bool)> {
+        if inserted == "/" {
+            return Some((start_offset, false));
+        }
+        let slash_byte = inserted.rfind('/')?;
+        let before_in_insert = &inserted[..slash_byte];
+        let prev_char = if !before_in_insert.is_empty() {
+            before_in_insert.chars().next_back()
+        } else {
+            let before_byte =
+                crate::rich_text::TextBiIndex::new(plain).utf16_to_utf8_clamped(start_offset);
+            plain[..before_byte].chars().next_back()
+        };
+        if !prev_char.is_none_or(char::is_whitespace) {
+            return None;
+        }
+        let query = &inserted[slash_byte + 1..];
+        if query.contains('\n')
+            || query.contains('\r')
+            || query.starts_with(char::is_whitespace)
+            || query.contains("  ")
+        {
+            return None;
+        }
+        let slash_offset = start_offset + before_in_insert.encode_utf16().count() as u64;
+        Some((slash_offset, !query.is_empty()))
+    }
+
+    /// The editor typed a `/` (or batch-inserted `/query`) into paragraph or list text:
+    /// open the slash menu on that `/` and immediately synchronize any trailing query text.
+    /// When `require_match` is set (multi-character batch insertion with a non-empty query),
+    /// close right away if no slash command matches so ordinary paths never arm the menu.
     pub(crate) fn open_typed_slash_menu(
         &mut self,
         block_id: String,
         slash_offset: u64,
+        require_match: bool,
         cx: &mut Context<Self>,
     ) {
         if self.editor.slash_trigger.is_some() && self.overlays.slash_menu().is_some() {
@@ -71,7 +111,25 @@ impl PlaygroundView {
             calendar_now: Some(self.local_calendar_now(cx)),
             ..SlashContext::default()
         });
-        self.schedule_slash_preview_timer(cx);
+        self.sync_slash_trigger(cx);
+        if require_match
+            && let Some(menu) = self.overlays.slash_menu()
+            && slash_entries_in_context(
+                &menu.query,
+                !self.database_readonly,
+                self.can_pick_images(),
+                self.can_pick_attachments(),
+                menu.context.clone(),
+            )
+            .is_empty()
+        {
+            self.editor.slash_trigger = None;
+            self.overlays.close_slash(now_ms);
+            return;
+        }
+        if self.overlays.slash_menu().is_some() {
+            self.schedule_slash_preview_timer(cx);
+        }
         cx.notify();
     }
 
