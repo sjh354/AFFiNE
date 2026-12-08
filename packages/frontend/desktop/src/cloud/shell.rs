@@ -218,7 +218,13 @@ impl DesktopShellView {
         oauth_error: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.cloud.busy && (!self.cloud.sign_in_pending || self.cloud.dialog.is_some()) {
+        // The read of the account settings facts makes no sign-in wait. The dialog opens now and
+        // starts its flow when the read gives the runtime back.
+        let reading = self.cloud.background_read && self.cloud_runtime.is_none();
+        if self.cloud.busy
+            && !reading
+            && (!self.cloud.sign_in_pending || self.cloud.dialog.is_some())
+        {
             return;
         }
         let default_origin = || {
@@ -274,6 +280,7 @@ impl DesktopShellView {
             server_draft,
         });
         self.cloud.error = None;
+        self.cloud.sign_in_pending |= reading;
         self.probe_sign_in_providers(cx);
         cx.notify();
     }
@@ -449,6 +456,9 @@ impl DesktopShellView {
                 || workspace_id.is_none()
                 || error == RemoteError::AccountDeleted
             {
+                // Drop the waiting action now. The read can publish the old access again before
+                // this error reaches the runtime.
+                self.drop_deferred_account_action(&scope);
                 self.stop_enable_cloud(&scope, access);
             }
             if access == AccountAccess::Sealed

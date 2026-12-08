@@ -33,6 +33,7 @@ pub mod web_replica;
 mod workspace_settings_ops;
 
 pub use account_ops::AccountSecurityState;
+pub(crate) use account_ops::DeferredAccountAction;
 pub use collab::{
     DesktopCollabPorts, DesktopCollabState, DesktopCopyBlobs, DesktopLocalCopyHost,
     HistoryModalState, HistoryTab, InviteModalState, InviteOutcomeKind, LeaveWorkspaceChoice,
@@ -143,9 +144,9 @@ pub struct DesktopCloudState {
     /// The runtime runs only the read of the account settings facts, which no user action waits
     /// for.
     pub(crate) background_read: bool,
-    /// A sign-out that waits for the read of the account settings facts to give the runtime back,
-    /// with the sign-in generation of the account when the user asked for it.
-    pub(crate) deferred_sign_out: Option<(AccountScope, Option<u64>)>,
+    /// The one account action that waits for the read of the account settings facts to give the
+    /// runtime back: a sign-out of this device or a sign-out of another device.
+    pub(crate) deferred_sign_out: Option<(AccountScope, DeferredAccountAction)>,
     pub(super) sign_in_pending: bool,
     /// The timer that asks again for a sign-out that waits for sync. A new timer replaces it.
     sign_out_retry_task: Option<ui::Task<()>>,
