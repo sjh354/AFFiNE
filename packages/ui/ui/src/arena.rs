@@ -148,6 +148,7 @@ impl Arena {
     }
 
     fn force_clear(&mut self) {
+        const MAX_RETAINED_CHUNKS: usize = 4;
         self.valid.set(false);
         self.valid = Rc::new(Cell::new(true));
         self.elements.clear();
@@ -155,6 +156,7 @@ impl Arena {
             self.chunks[chunk_index].reset();
         }
         self.current_chunk_index = 0;
+        self.chunks.truncate(MAX_RETAINED_CHUNKS);
     }
 
     #[inline(always)]
@@ -253,5 +255,31 @@ impl<T: ?Sized> DerefMut for ArenaBox<T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.validate();
         unsafe { &mut *self.ptr }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn force_clear_truncates_excess_chunks_to_retained_limit() {
+        let mut arena = Arena::new(64);
+        for i in 0..7usize {
+            let boxed = arena.alloc(|| [i as u8; 48]);
+            assert_eq!(boxed[0], i as u8);
+        }
+        assert_eq!(arena.chunks.len(), 7);
+        arena.clear();
+        assert_eq!(arena.chunks.len(), 4);
+        assert_eq!(arena.capacity(), 4 * 64);
+        assert_eq!(arena.current_chunk_index, 0);
+        for i in 0..5usize {
+            let boxed = arena.alloc(|| [i as u8; 48]);
+            assert_eq!(boxed[0], i as u8);
+        }
+        assert_eq!(arena.chunks.len(), 5);
+        arena.clear();
+        assert_eq!(arena.chunks.len(), 4);
     }
 }

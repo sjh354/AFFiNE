@@ -1,11 +1,14 @@
 use crate::InspectorElementId;
 use std::{
+    cell::RefCell,
     fs,
     hash::{Hash, Hasher},
     path::Path,
     sync::Arc,
 };
 
+use super::ArenaOrHeap;
+use crate::collections::FxHashMap;
 use crate::gpui_util::ResultExt;
 use crate::{
     App, Asset, Bounds, Element, GlobalElementId, Hitbox, InteractiveElement, Interactivity,
@@ -13,14 +16,58 @@ use crate::{
     TransformationMatrix, Window, point, px, radians, size,
 };
 
+enum SvgBytes {
+    Static(&'static [u8]),
+    Shared(Arc<[u8]>),
+}
+
+impl SvgBytes {
+    #[inline]
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Static(bytes) => bytes,
+            Self::Shared(bytes) => bytes,
+        }
+    }
+}
+
+const MAX_STATIC_SVG_PATH_CACHE_ENTRIES: usize = 4096;
+
+thread_local! {
+    static STATIC_SVG_PATH_CACHE: RefCell<FxHashMap<(usize, usize), SharedString>> =
+        RefCell::new(FxHashMap::default());
+}
+
+fn binary_svg_path(data: &[u8]) -> SharedString {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    data.hash(&mut hasher);
+    SharedString::from(format!("__binary_svg__{}", hasher.finish()))
+}
+
+fn cached_static_svg_path(data: &'static [u8]) -> SharedString {
+    let key = (data.as_ptr() as usize, data.len());
+    STATIC_SVG_PATH_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(path) = cache.get(&key) {
+            return path.clone();
+        }
+        if cache.len() >= MAX_STATIC_SVG_PATH_CACHE_ENTRIES {
+            cache.clear();
+        }
+        let path = binary_svg_path(data);
+        cache.insert(key, path.clone());
+        path
+    })
+}
+
 /// An SVG element.
 pub struct Svg {
-    interactivity: Interactivity,
+    pub(crate) interactivity: ArenaOrHeap<Interactivity>,
     transformation: Option<Transformation>,
     mirror_in_rtl: bool,
     path: Option<SharedString>,
     external_path: Option<SharedString>,
-    data: Option<Arc<[u8]>>,
+    data: Option<SvgBytes>,
     data_path: Option<SharedString>,
 }
 
@@ -28,7 +75,7 @@ pub struct Svg {
 #[track_caller]
 pub fn svg() -> Svg {
     Svg {
-        interactivity: Interactivity::new(),
+        interactivity: ArenaOrHeap::arena(Interactivity::default),
         transformation: None,
         mirror_in_rtl: false,
         path: None,
@@ -57,16 +104,18 @@ impl Svg {
         self
     }
 
-    /// Set the raw SVG data for this element.
-    /// The SVG will be rendered directly from the provided bytes.
-    pub fn data(mut self, data: &[u8]) -> Self {
-        // Generate a unique deterministic path based on the data hash for caching
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        data.hash(&mut hasher);
-        let hash = hasher.finish();
-        let path = SharedString::from(format!("__binary_svg__{}", hash));
-        self.data = Some(Arc::from(data));
-        self.data_path = Some(path);
+    /// Set static raw SVG bytes for this element without copying.
+    /// The SVG renders directly from the static byte slice.
+    pub fn data(mut self, data: &'static [u8]) -> Self {
+        self.data_path = Some(cached_static_svg_path(data));
+        self.data = Some(SvgBytes::Static(data));
+        self
+    }
+
+    /// Set dynamically allocated raw SVG bytes for this element.
+    pub fn data_shared(mut self, data: Arc<[u8]>) -> Self {
+        self.data_path = Some(binary_svg_path(&data));
+        self.data = Some(SvgBytes::Shared(data));
         self
     }
 }
@@ -158,7 +207,7 @@ impl Element for Svg {
                             .paint_svg(
                                 bounds,
                                 path.clone(),
-                                Some(&**data),
+                                Some(data.as_slice()),
                                 transformation,
                                 color,
                                 cx,
@@ -279,5 +328,34 @@ impl Asset for SvgAsset {
             let bytes = Arc::from(bytes);
             Ok(bytes)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn static_svg_data_caches_path_by_pointer_and_matches_hash_key() {
+        static ICON: &[u8] = b"<svg viewBox=\"0 0 16 16\"><path d=\"M0 0h16v16H0z\"/></svg>";
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        ICON.hash(&mut hasher);
+        let expected = format!("__binary_svg__{}", hasher.finish());
+
+        let first = svg().data(ICON);
+        let second = svg().data(ICON);
+        let first_path = first.data_path.as_ref().expect("first static path");
+        let second_path = second.data_path.as_ref().expect("second static path");
+        assert_eq!(first_path.as_ref(), expected);
+        assert_eq!(second_path.as_ref(), expected);
+        assert_eq!(first_path.as_ptr(), second_path.as_ptr());
+        assert!(matches!(first.data, Some(SvgBytes::Static(slice)) if std::ptr::eq(slice, ICON)));
+
+        let shared = svg().data_shared(Arc::from(ICON));
+        assert_eq!(
+            shared.data_path.as_deref(),
+            Some(expected.as_str()),
+            "data_shared must produce the identical binary_svg cache key"
+        );
     }
 }

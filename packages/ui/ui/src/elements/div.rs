@@ -57,7 +57,7 @@ pub struct GroupStyle {
 
     /// The specific style refinement that this group would apply
     /// to its children.
-    pub style: Box<StyleRefinement>,
+    pub style: StyleRefinement,
 }
 
 /// An event for when a drag is moving over this element, with the given state type.
@@ -821,7 +821,8 @@ pub trait InteractiveElement: Sized {
             self.interactivity().hover_style.is_none(),
             "hover style already set"
         );
-        self.interactivity().hover_style = Some(Box::new(f(StyleRefinement::default())));
+        self.interactivity().hover_style =
+            Some(ArenaOrHeap::arena(|| f(StyleRefinement::default())));
         self
     }
 
@@ -831,10 +832,10 @@ pub trait InteractiveElement: Sized {
         group_name: impl Into<SharedString>,
         f: impl FnOnce(StyleRefinement) -> StyleRefinement,
     ) -> Self {
-        self.interactivity().group_hover_style = crate::fast::interactivity::rare(GroupStyle {
+        self.interactivity().group_hover_style = Some(ArenaOrHeap::arena(|| GroupStyle {
             group: group_name.into(),
-            style: Box::new(f(StyleRefinement::default())),
-        });
+            style: f(StyleRefinement::default()),
+        }));
         self
     }
 
@@ -1242,7 +1243,7 @@ pub trait InteractiveElement: Sized {
             TypeId::of::<S>(),
             GroupStyle {
                 group: group_name.into(),
-                style: Box::new(f(StyleRefinement::default())),
+                style: f(StyleRefinement::default()),
             },
         ));
         self
@@ -1300,7 +1301,8 @@ pub trait InteractiveElement: Sized {
     where
         Self: Sized,
     {
-        self.interactivity().focus_style = Some(Box::new(f(StyleRefinement::default())));
+        self.interactivity().focus_style =
+            Some(ArenaOrHeap::arena(|| f(StyleRefinement::default())));
         self
     }
 
@@ -1310,7 +1312,8 @@ pub trait InteractiveElement: Sized {
     where
         Self: Sized,
     {
-        self.interactivity().in_focus_style = Some(Box::new(f(StyleRefinement::default())));
+        self.interactivity().in_focus_style =
+            Some(ArenaOrHeap::arena(|| f(StyleRefinement::default())));
         self
     }
 
@@ -1322,7 +1325,8 @@ pub trait InteractiveElement: Sized {
     where
         Self: Sized,
     {
-        self.interactivity().focus_visible_style = Some(Box::new(f(StyleRefinement::default())));
+        self.interactivity().focus_visible_style =
+            Some(ArenaOrHeap::arena(|| f(StyleRefinement::default())));
         self
     }
 }
@@ -1419,7 +1423,7 @@ pub(crate) type ActionListener =
 #[track_caller]
 pub fn div() -> Div {
     #[allow(unused_mut)]
-    let mut interactivity = InteractivityBox::new();
+    let mut interactivity = ArenaOrHeap::arena(Interactivity::default);
     Div {
         interactivity,
         children: SmallVec::default(),
@@ -1429,46 +1433,43 @@ pub fn div() -> Div {
     }
 }
 
-/// Where a [`Div`]'s [`Interactivity`] lives. Divs built while a frame is drawn, which is
-/// nearly all of them, use the element arena so they don't each cost a heap allocation;
-/// the arena outlives every element built during the frame.
-enum InteractivityBox {
-    Arena(crate::ArenaBox<Interactivity>),
-    Heap(Box<Interactivity>),
+/// Stores a frame-scoped value in the element arena while a draw is active,
+/// falling back to a heap box outside a draw.
+pub(crate) enum ArenaOrHeap<T> {
+    Arena(crate::ArenaBox<T>),
+    Heap(Box<T>),
 }
 
-impl InteractivityBox {
-    /// Builds the `Interactivity` in place, since moving one in would copy over a kilobyte.
+impl<T> ArenaOrHeap<T> {
+    /// Constructs `T` directly in the element arena during a draw, or on the heap otherwise.
     #[inline]
-    fn new() -> Self {
+    pub(crate) fn arena(f: impl FnOnce() -> T) -> Self {
         if crate::window::draw_in_progress() {
-            Self::Arena(crate::window::with_element_arena(|arena| {
-                arena.alloc(Interactivity::default)
-            }))
+            Self::Arena(crate::window::with_element_arena(|arena| arena.alloc(f)))
         } else {
-            Self::Heap(Box::default())
+            Self::Heap(Box::new(f()))
         }
     }
 }
 
-impl std::ops::Deref for InteractivityBox {
-    type Target = Interactivity;
+impl<T> std::ops::Deref for ArenaOrHeap<T> {
+    type Target = T;
 
     #[inline]
-    fn deref(&self) -> &Interactivity {
+    fn deref(&self) -> &T {
         match self {
-            Self::Arena(interactivity) => interactivity,
-            Self::Heap(interactivity) => interactivity,
+            Self::Arena(value) => value,
+            Self::Heap(value) => value,
         }
     }
 }
 
-impl std::ops::DerefMut for InteractivityBox {
+impl<T> std::ops::DerefMut for ArenaOrHeap<T> {
     #[inline]
-    fn deref_mut(&mut self) -> &mut Interactivity {
+    fn deref_mut(&mut self) -> &mut T {
         match self {
-            Self::Arena(interactivity) => interactivity,
-            Self::Heap(interactivity) => interactivity,
+            Self::Arena(value) => value,
+            Self::Heap(value) => value,
         }
     }
 }
@@ -1477,7 +1478,7 @@ impl std::ops::DerefMut for InteractivityBox {
 pub struct Div {
     // Kept out of line because builder methods move the `Div` by value on every call,
     // and `Interactivity` is over a kilobyte.
-    interactivity: InteractivityBox,
+    interactivity: ArenaOrHeap<Interactivity>,
     children: SmallVec<[StackSafe<AnyElement>; 2]>,
     prepaint_listener: Option<Box<dyn Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static>>,
     image_cache: Option<Box<dyn ImageCacheProvider>>,
@@ -1759,14 +1760,14 @@ pub struct Interactivity {
     pub(crate) group: Option<SharedString>,
     /// The base style of the element, before any modifications are applied
     /// by focus, active, etc.
-    pub base_style: Box<StyleRefinement>,
-    pub(crate) focus_style: Option<Box<StyleRefinement>>,
-    pub(crate) in_focus_style: Option<Box<StyleRefinement>>,
-    pub(crate) focus_visible_style: Option<Box<StyleRefinement>>,
-    pub(crate) hover_style: Option<Box<StyleRefinement>>,
-    pub(crate) group_hover_style: crate::fast::interactivity::Rare<GroupStyle>,
-    pub(crate) active_style: Option<Box<StyleRefinement>>,
-    pub(crate) group_active_style: crate::fast::interactivity::Rare<GroupStyle>,
+    pub base_style: StyleRefinement,
+    pub(crate) focus_style: Option<ArenaOrHeap<StyleRefinement>>,
+    pub(crate) in_focus_style: Option<ArenaOrHeap<StyleRefinement>>,
+    pub(crate) focus_visible_style: Option<ArenaOrHeap<StyleRefinement>>,
+    pub(crate) hover_style: Option<ArenaOrHeap<StyleRefinement>>,
+    pub(crate) group_hover_style: Option<ArenaOrHeap<GroupStyle>>,
+    pub(crate) active_style: Option<ArenaOrHeap<StyleRefinement>>,
+    pub(crate) group_active_style: Option<ArenaOrHeap<GroupStyle>>,
     pub(crate) drag_over_styles: crate::fast::interactivity::LazyVec<(
         TypeId,
         Box<dyn Fn(&dyn Any, &mut Window, &mut App) -> StyleRefinement>,
@@ -2535,7 +2536,7 @@ impl Interactivity {
             }
         }
 
-        let drag_cursor_style = self.base_style.as_ref().mouse_cursor;
+        let drag_cursor_style = self.base_style.mouse_cursor;
 
         let mut drag_listener = mem::take(&mut self.drag_listener);
         let drop_listeners = mem::take(&mut self.drop_listeners);
@@ -3819,5 +3820,43 @@ mod tests {
             GroupHitboxes::pop(&row, cx);
             assert!(cx.default_global::<GroupHitboxes>().0.is_empty());
         });
+    }
+}
+
+#[cfg(test)]
+mod arena_or_heap_tests {
+    use super::*;
+    use crate::window::ElementArenaScope;
+    use std::cell::RefCell;
+
+    #[test]
+    fn arena_or_heap_uses_arena_during_draw_and_heap_outside_draw() {
+        let outside = ArenaOrHeap::arena(|| 42usize);
+        assert!(matches!(outside, ArenaOrHeap::Heap(_)));
+        assert_eq!(*outside, 42);
+
+        let arena = RefCell::new(crate::Arena::new(4096));
+        let scope = ElementArenaScope::enter(&arena);
+        let inside = ArenaOrHeap::arena(|| 99usize);
+        assert!(matches!(inside, ArenaOrHeap::Arena(_)));
+        assert_eq!(*inside, 99);
+        let styled = div().hover(|s| s).focus(|s| s);
+        assert!(matches!(styled.interactivity, ArenaOrHeap::Arena(_)));
+        assert!(matches!(
+            styled.interactivity.hover_style,
+            Some(ArenaOrHeap::Arena(_))
+        ));
+        assert!(matches!(
+            styled.interactivity.focus_style,
+            Some(ArenaOrHeap::Arena(_))
+        ));
+        drop(styled);
+        drop(inside);
+        let _clear = scope.exit(&arena);
+        arena.borrow_mut().clear();
+
+        let after = ArenaOrHeap::arena(|| 7usize);
+        assert!(matches!(after, ArenaOrHeap::Heap(_)));
+        assert_eq!(*after, 7);
     }
 }
