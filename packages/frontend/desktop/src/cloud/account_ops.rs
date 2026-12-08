@@ -33,8 +33,9 @@ pub struct AccountSecurityState {
     pub revoking_session_id: Option<String>,
 }
 
-/// An account action that waits for the read of the account settings facts. Each action keeps
-/// the account sign-in generation from the time that the user asked for it.
+/// An account action that waits for a background read: the account settings facts, the billing of
+/// a settings page, or the capabilities of a server. Each action keeps the account sign-in
+/// generation from the time that the user asked for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DeferredAccountAction {
     SignOut {
@@ -324,8 +325,8 @@ impl DesktopShellView {
         );
     }
 
-    /// Whether an account action that the user starts has to wait for another one. The read of
-    /// the account settings facts makes no action wait.
+    /// Whether an account action that the user starts has to wait for another one. A background
+    /// read makes no action wait.
     pub(crate) fn cloud_action_busy(&self) -> bool {
         (self.cloud.busy && !self.cloud.background_read) || self.deferred_account_action()
     }
@@ -342,8 +343,8 @@ impl DesktopShellView {
             })
     }
 
-    /// Keep `action` until the read of the account settings facts gives the runtime back. An
-    /// action that still waits keeps its place, and the new action does not wait.
+    /// Keep `action` until a background read gives the runtime back. An action that still waits
+    /// keeps its place, and the new action does not wait.
     fn defer_account_action(&mut self, scope: AccountScope, action: DeferredAccountAction) -> bool {
         if self.deferred_account_action() {
             return false;
@@ -389,8 +390,7 @@ impl DesktopShellView {
         }
     }
 
-    /// Sign `scope` out now, or as soon as the read of the account settings facts gives the
-    /// runtime back.
+    /// Sign `scope` out now, or as soon as a background read gives the runtime back.
     pub(crate) fn request_sign_out(&mut self, scope: AccountScope, cx: &mut Context<Self>) {
         if self.cloud_runtime.is_none() && self.cloud.background_read {
             let generation = self.cloud.auth_generation(&scope);
@@ -445,8 +445,8 @@ impl DesktopShellView {
             cx.notify();
             return;
         }
-        // The read of the account settings facts holds the runtime. The sign-out starts when the
-        // read ends, and the device row shows it as busy until then.
+        // A background read holds the runtime. The sign-out starts when the read ends, and the
+        // device row shows it as busy until then.
         let generation = self.cloud.auth_generation(&scope);
         let action = DeferredAccountAction::RevokeSession {
             session_id: session_id.clone(),

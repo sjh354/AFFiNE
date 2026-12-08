@@ -129,7 +129,7 @@ impl DesktopShellView {
         self.load_workspace_members_inner(reset, false, cx);
     }
 
-    fn reload_workspace_members_preserving_feedback(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn reload_workspace_members_preserving_feedback(&mut self, cx: &mut Context<Self>) {
         self.load_workspace_members_inner(true, true, cx);
     }
 

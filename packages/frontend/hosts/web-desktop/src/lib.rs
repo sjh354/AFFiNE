@@ -243,7 +243,12 @@ mod mount {
                         Box::new(services()),
                         Box::new(vault),
                         Box::new(host),
-                    ) {
+                    )
+                    .map(|cloud| {
+                        cloud
+                            .with_billing(Box::new(services()))
+                            .with_license(Box::new(services()))
+                    }) {
                         ports.members = Some(Box::new(services()));
                         ports.publication = Some(Box::new(services()));
                         ports.history = Some(Box::new(services()));

@@ -1,9 +1,9 @@
-export function pick_documents(accept, maxSize) {
+function chooseFiles(accept, multiple) {
   return new Promise((resolve, reject) => {
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = accept;
-    input.multiple = true;
+    input.multiple = multiple;
     input.hidden = true;
     input.addEventListener(
       'cancel',
@@ -15,31 +15,10 @@ export function pick_documents(accept, maxSize) {
     );
     input.addEventListener(
       'change',
-      async () => {
+      () => {
         const files = Array.from(input.files);
         input.remove();
-        if (
-          files.length > 128 ||
-          files.reduce((size, file) => size + file.size, 0) > maxSize
-        ) {
-          reject(
-            new Error('Select up to 128 files totaling no more than 64 MB.')
-          );
-          return;
-        }
-        let result;
-        try {
-          result = await Promise.all(
-            files.map(async file => ({
-              name: file.name,
-              bytes: new Uint8Array(await file.arrayBuffer()),
-            }))
-          );
-        } catch (error) {
-          reject(error);
-          return;
-        }
-        resolve(result);
+        resolve(files);
       },
       { once: true }
     );
@@ -51,6 +30,32 @@ export function pick_documents(accept, maxSize) {
       reject(error);
     }
   });
+}
+
+export async function pick_documents(accept, maxSize) {
+  const files = await chooseFiles(accept, true);
+  if (
+    files.length > 128 ||
+    files.reduce((size, file) => size + file.size, 0) > maxSize
+  ) {
+    throw new Error('Select up to 128 files totaling no more than 64 MB.');
+  }
+  return Promise.all(
+    files.map(async file => ({
+      name: file.name,
+      bytes: new Uint8Array(await file.arrayBuffer()),
+    }))
+  );
+}
+
+// Picks one file and reads at most `maxBytes` of it, so a large file is never copied whole.
+export async function pick_file_head(accept, maxBytes) {
+  const [file] = await chooseFiles(accept, false);
+  if (!file) return null;
+  return {
+    name: file.name,
+    bytes: new Uint8Array(await file.slice(0, maxBytes).arrayBuffer()),
+  };
 }
 
 function saveBlob(name, blob) {

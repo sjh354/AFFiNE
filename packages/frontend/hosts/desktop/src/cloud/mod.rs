@@ -198,7 +198,9 @@ impl NativeCloud {
             Box::new(self.ports()),
             Box::new(vault),
             Box::new(NativeCloudHost(shared.clone())),
-        )?;
+        )?
+        .with_billing(Box::new(self.ports()))
+        .with_license(Box::new(self.ports()));
         shell.attach_cloud(cloud, cx);
         shell.attach_collab_ports(
             DesktopCollabPorts {

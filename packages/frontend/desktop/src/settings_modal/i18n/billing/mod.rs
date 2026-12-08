@@ -1,5 +1,5 @@
-//! Localized copy of the read-only billing pages: the account `Billing` page, the workspace
-//! `Billing` page, and the workspace `License` page.
+//! Localized copy of the billing pages: the read-only account `Billing` page and workspace
+//! `Billing` page, and the workspace `License` page with its license changes.
 //!
 //! A template marks each value that the page puts in with `{date}`, `{n}`, `{start}`, `{end}`,
 //! or `{total}`.
@@ -82,6 +82,33 @@ pub(crate) struct BillingStrings {
     pub never_expires: &'static str,
     pub no_license: &'static str,
     pub no_license_desc: &'static str,
+
+    pub license_activate_title: &'static str,
+    pub license_activate_desc: &'static str,
+    pub license_activate: &'static str,
+    pub license_upload_title: &'static str,
+    pub license_upload_desc: &'static str,
+    pub license_replace_title: &'static str,
+    pub license_replace_desc: &'static str,
+    pub license_upload: &'static str,
+    pub license_deactivate: &'static str,
+    pub license_deactivate_title: &'static str,
+    pub license_deactivate_one_time: &'static str,
+    pub license_deactivate_recurring: &'static str,
+    pub license_activated: &'static str,
+    pub license_installed: &'static str,
+    pub license_deactivated: &'static str,
+    pub license_empty_key: &'static str,
+    pub license_empty_file: &'static str,
+    pub license_file_too_large: &'static str,
+    pub license_unreadable: &'static str,
+    pub license_already_active: &'static str,
+    pub license_expired: &'static str,
+    pub license_invalid: &'static str,
+    pub license_not_found: &'static str,
+    pub license_permission: &'static str,
+    pub license_network: &'static str,
+    pub license_failed: &'static str,
 }
 
 pub(crate) const EN: BillingStrings = BillingStrings {
@@ -155,6 +182,33 @@ pub(crate) const EN: BillingStrings = BillingStrings {
     never_expires: "Does not expire",
     no_license: "No license is active in this workspace.",
     no_license_desc: "The team features of this self-hosted workspace need an active license.",
+
+    license_activate_title: "Activate license",
+    license_activate_desc: "Enter a license key to activate this self-hosted workspace.",
+    license_activate: "Activate",
+    license_upload_title: "Upload license file",
+    license_upload_desc: "Upload a license file and verify the license information.",
+    license_replace_title: "Replace your license file",
+    license_replace_desc: "Replace the existing license file with a new, updated version.",
+    license_upload: "Upload",
+    license_deactivate: "Deactivate",
+    license_deactivate_title: "Confirm deactivation?",
+    license_deactivate_one_time: "After deactivation, you need to upload a new license to keep using the team features.",
+    license_deactivate_recurring: "This makes the workspace read-only. Your key stays usable elsewhere. Deactivation does not cancel your Team plan.",
+    license_activated: "License activated successfully.",
+    license_installed: "License applied successfully.",
+    license_deactivated: "License deactivated successfully.",
+    license_empty_key: "Enter a license key.",
+    license_empty_file: "The license file is empty.",
+    license_file_too_large: "The license file is larger than 1 MB.",
+    license_unreadable: "Cannot read the license file.",
+    license_already_active: "This workspace already has a license.",
+    license_expired: "This license has expired.",
+    license_invalid: "This license is not valid.",
+    license_not_found: "No license is installed for this workspace.",
+    license_permission: "You do not have permission to change the license of this workspace.",
+    license_network: "Cannot reach the server. Check your connection and try again.",
+    license_failed: "The server could not change the license. Try again.",
 };
 
 /// Return the billing copy for `language_code`, falling back to English.
@@ -201,6 +255,18 @@ mod tests {
                 (b.view_invoice, EN.view_invoice),
                 (b.no_license, EN.no_license),
                 (b.never_expires, EN.never_expires),
+                (b.license_activate_desc, EN.license_activate_desc),
+                (
+                    b.license_deactivate_one_time,
+                    EN.license_deactivate_one_time,
+                ),
+                (
+                    b.license_deactivate_recurring,
+                    EN.license_deactivate_recurring,
+                ),
+                (b.license_file_too_large, EN.license_file_too_large),
+                (b.license_permission, EN.license_permission),
+                (b.license_network, EN.license_network),
             ] {
                 assert_ne!(copy, en, "untranslated copy for {code}");
             }

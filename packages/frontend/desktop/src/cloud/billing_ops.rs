@@ -20,7 +20,9 @@ use affine_client::{
 use affine_store::{AccountScope, CanonicalOrigin};
 use ui::Context;
 
-use super::{DesktopCloud, DesktopCloudState, settings_ops::SettingsTask};
+use super::{
+    DesktopCloud, DesktopCloudState, license_ops::LicenseWriteState, settings_ops::SettingsTask,
+};
 use crate::DesktopShellView;
 
 /// The invoices on one page of a billing history, as the web `0.27.5` pages show them.
@@ -51,7 +53,7 @@ pub(crate) fn needs_capability_read(entry: Option<&ServerEntry>) -> bool {
 
 /// The account, its sign-in, and the workspace that one billing answer belongs to. An answer
 /// for another key never shows.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct BillingKey {
     pub(crate) scope: AccountScope,
     pub(crate) generation: Option<u64>,
@@ -113,6 +115,7 @@ pub struct BillingState {
     pub(crate) account: Option<BillingEntry<AccountBilling>>,
     pub(crate) workspace: Option<BillingEntry<WorkspaceBilling>>,
     pub(crate) license: Option<BillingEntry<Option<WorkspaceLicense>>>,
+    pub(crate) license_write: LicenseWriteState,
     probes: BTreeMap<String, Probe>,
     next_request: u64,
 }
@@ -133,6 +136,31 @@ impl BillingState {
         }
         if self.license.as_ref().is_some_and(|e| !active(&e.key.scope)) {
             self.license = None;
+        }
+        if self
+            .license_write
+            .key()
+            .is_some_and(|key| !active(&key.scope))
+        {
+            self.license_write.reset();
+        }
+    }
+
+    /// Mark the license read of `key` out of date, so the page reads it again. Until that read
+    /// gives an answer, the page shows `changed`, the license that a change left, or else what
+    /// it showed before. A license change leaves the server capabilities and the workspace
+    /// billing as they are.
+    pub(super) fn read_license_again(
+        &mut self,
+        key: &BillingKey,
+        changed: Option<Option<WorkspaceLicense>>,
+    ) {
+        if let Some(entry) = self.license.as_mut().filter(|entry| &entry.key == key) {
+            if let Some(license) = changed {
+                entry.data = Some((0, license));
+                entry.error = None;
+            }
+            entry.view = 0;
         }
     }
 }
@@ -297,15 +325,29 @@ impl DesktopShellView {
                 let session_end = this.billing_session_end(&scope, expected, &result);
                 let probe = match result {
                     Ok(caps) => Probe::Known(caps),
-                    Err(_) => Probe::Failed {
-                        at_ms: this.cloud_now_ms(),
-                    },
+                    Err(_) => {
+                        let at_ms = this.cloud_now_ms();
+                        this.render_at_retry(cx);
+                        Probe::Failed { at_ms }
+                    }
                 };
                 this.cloud.billing.probes.insert(key, probe);
                 this.finish_billing_read(scope, session_end, cx);
             },
             cx,
         );
+    }
+
+    /// Render again once a failed read may go again, so an open settings page reads again on
+    /// its own.
+    fn render_at_retry(&self, cx: &mut Context<Self>) {
+        let timer =
+            (self.cloud_clock.0).timer(std::time::Duration::from_millis(PROBE_RETRY_MS as u64));
+        cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
     }
 
     /// The error that ends the same sign-in of `scope` that a billing read started under.
@@ -462,6 +504,7 @@ impl DesktopShellView {
                 let current = this.cloud.access(&key.scope) == AccountAccess::Active
                     && this.cloud.auth_generation(&key.scope) == key.generation;
                 let now_ms = this.cloud_now_ms();
+                let failed = result.is_err();
                 let entry = slot(&mut this.cloud.billing);
                 if entry.as_ref().is_some_and(|entry| entry.request == request) {
                     if !current {
@@ -480,6 +523,9 @@ impl DesktopShellView {
                         }
                     }
                 }
+                if failed && current {
+                    this.render_at_retry(cx);
+                }
                 this.finish_billing_read(key.scope, session_end, cx);
             },
             cx,
@@ -490,6 +536,71 @@ impl DesktopShellView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_license_change_marks_only_the_license_of_its_workspace_out_of_date() {
+        use affine_client::remote::BillingInterval;
+
+        let scope = AccountScope {
+            origin: CanonicalOrigin::parse("https://affine.example.com").expect("origin"),
+            user_id: "lin".into(),
+        };
+        let key = |workspace: &str| BillingKey {
+            scope: scope.clone(),
+            generation: Some(1),
+            workspace_id: Some(workspace.into()),
+        };
+        let before = WorkspaceLicense {
+            quantity: 5,
+            interval: BillingInterval::Month,
+            installed_at_ms: 0,
+            validated_at_ms: 0,
+            expired_at_ms: None,
+            variant: None,
+        };
+        let after = WorkspaceLicense {
+            quantity: 10,
+            ..before.clone()
+        };
+        // (changed workspace, what the change left, (view, shown license) after it)
+        let cases = [
+            ("ws", Some(Some(after.clone())), (0, (0, Some(after)))),
+            ("ws", Some(None), (0, (0, None))),
+            ("ws", None, (0, (1, Some(before.clone())))),
+            ("ws-other", Some(None), (7, (1, Some(before.clone())))),
+        ];
+        for (changed, left, expected) in cases {
+            let mut state = BillingState {
+                license: Some(BillingEntry {
+                    key: key("ws"),
+                    data: Some((1, Some(before.clone()))),
+                    requested_page: 1,
+                    loading: false,
+                    error: None,
+                    failed_at_ms: None,
+                    view: 7,
+                    request: 1,
+                }),
+                ..BillingState::default()
+            };
+            let caps = ServerCapabilities {
+                deployment: ServerDeployment::Selfhosted,
+                has_payment: false,
+            };
+            state
+                .probes
+                .insert(scope.origin.as_str().into(), Probe::Known(caps));
+            state.read_license_again(&key(changed), left.clone());
+            let entry = state.license.as_ref().expect("license entry");
+            let shown = (entry.view, entry.data.clone().expect("shown license"));
+            assert_eq!(shown, expected, "{changed} {left:?}");
+            // The capabilities of the server stay, so the page never closes for a moment.
+            assert!(
+                matches!(state.probes.values().next(), Some(Probe::Known(_))),
+                "{changed}"
+            );
+        }
+    }
 
     #[test]
     fn only_registry_entries_that_no_probe_stored_read_capabilities() {

@@ -1,5 +1,10 @@
-//! The read-only billing pages end to end: which pages show for which server, role, and
-//! workspace, which billing requests go out, and what the account and license pages show.
+//! The billing pages end to end: which pages show for which server, role, and workspace, which
+//! billing requests go out, and what the account and license pages show. `reads` covers how
+//! the reads end a session, retry, and pick their account, and `license_write` covers the
+//! license changes.
+
+mod license_write;
+mod reads;
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -30,6 +35,8 @@ struct BillingMock {
     fail_from_skip: Option<u32>,
     /// The next workspace billing reads that fail.
     fail_workspace: usize,
+    /// The error of every account billing and license read.
+    fail_reads: Option<RemoteError>,
     calls: Vec<String>,
 }
 
@@ -108,6 +115,9 @@ impl BillingPort for MockBilling {
     ) -> RemoteFuture<'a, AccountBilling> {
         let mut state = self.0.borrow_mut();
         state.calls.push(format!("account:{skip}:{take}"));
+        if let Some(error) = state.fail_reads.clone() {
+            return answer(Err(error));
+        }
         if state.fail_from_skip.is_some_and(|from| skip >= from) {
             return answer(Err(RemoteError::TransientNetwork));
         }
@@ -140,7 +150,7 @@ impl BillingPort for MockBilling {
         answer(Ok(WorkspaceBilling {
             is_team: state.team,
             subscription: None,
-            invoices: invoices(0, skip, take),
+            invoices: invoices(state.invoices, skip, take),
         }))
     }
 
@@ -151,7 +161,12 @@ impl BillingPort for MockBilling {
     ) -> RemoteFuture<'a, Option<WorkspaceLicense>> {
         let mut state = self.0.borrow_mut();
         state.calls.push(format!("license:{workspace_id}"));
-        answer(Ok(state.license.clone()))
+        answer(
+            state
+                .fail_reads
+                .clone()
+                .map_or(Ok(state.license.clone()), Err),
+        )
     }
 
     fn selfhost_customer_portal_url<'a>(
@@ -175,8 +190,17 @@ fn billing_session(
         is_owner: owner,
         ..MockState::default()
     }));
+    members_billing_session(billing, &shared, cloud_workspace)
+}
+
+/// A billing session whose workspace members and capabilities come from `shared`.
+fn members_billing_session(
+    billing: &Rc<RefCell<BillingMock>>,
+    shared: &Rc<RefCell<MockState>>,
+    cloud_workspace: bool,
+) -> Session {
     let session = Session::new(1280, 800, ThemeMode::Light);
-    attach_mock_cloud(&session, &shared);
+    attach_mock_cloud(&session, shared);
     let port = MockBilling(billing.clone());
     session.shell(|view, _, cx| {
         view.cloud_runtime = view

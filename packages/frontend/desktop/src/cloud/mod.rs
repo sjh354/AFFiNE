@@ -13,6 +13,7 @@ mod history_ops;
 pub(crate) mod input;
 mod invite_ops;
 mod leave_ops;
+mod license_ops;
 #[cfg(not(target_family = "wasm"))]
 mod loopback;
 mod members_ops;
@@ -35,7 +36,7 @@ mod workspace_settings_ops;
 
 pub use account_ops::AccountSecurityState;
 pub(crate) use account_ops::DeferredAccountAction;
-pub(crate) use billing_ops::{BillingEntry, BillingTarget, next_billing_view};
+pub(crate) use billing_ops::{BillingEntry, BillingKey, BillingTarget, next_billing_view};
 pub use billing_ops::{BillingState, INVOICE_PAGE_SIZE};
 pub use collab::{
     DesktopCollabPorts, DesktopCollabState, DesktopCopyBlobs, DesktopLocalCopyHost,
@@ -44,6 +45,7 @@ pub use collab::{
 };
 pub use controller::{DesktopCloud, DesktopCloudHost, DesktopSignInAction};
 pub use deployment::DesktopReleaseChannel;
+pub(crate) use license_ops::{LicenseOp, LicenseOutcome};
 #[cfg(not(target_family = "wasm"))]
 pub use loopback::{DesktopOAuthCallback, DesktopOAuthListener};
 pub use migration::{DesktopMigration, DesktopMigrationHost};
@@ -133,6 +135,8 @@ pub struct DesktopCloudState {
     pub(crate) billing: BillingState,
     /// The composition root gave the cloud a billing port.
     pub(crate) has_billing_port: bool,
+    /// The composition root gave the cloud a license port.
+    pub(crate) has_license_port: bool,
     pub(crate) session_ids: BTreeMap<AccountScope, String>,
     pub(crate) access: BTreeMap<AccountScope, AccountAccess>,
     pub(crate) auth_generations: BTreeMap<AccountScope, u64>,
@@ -147,11 +151,11 @@ pub struct DesktopCloudState {
     pub(crate) dialog_revision: u64,
     pub(crate) move_request: Option<CloudMoveRequest>,
     pub(crate) busy: bool,
-    /// The runtime runs only the read of the account settings facts, which no user action waits
-    /// for.
+    /// The runtime runs only a background read, which no user action waits for: the account
+    /// settings facts, the billing of a settings page, or the capabilities of a server.
     pub(crate) background_read: bool,
-    /// The one account action that waits for the read of the account settings facts to give the
-    /// runtime back: a sign-out of this device or a sign-out of another device.
+    /// The one account action that waits for a background read to give the runtime back: a
+    /// sign-out of this device or a sign-out of another device.
     pub(crate) deferred_sign_out: Option<(AccountScope, DeferredAccountAction)>,
     pub(super) sign_in_pending: bool,
     /// The timer that asks again for a sign-out that waits for sync. A new timer replaces it.

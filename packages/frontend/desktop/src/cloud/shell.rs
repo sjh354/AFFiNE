@@ -218,8 +218,8 @@ impl DesktopShellView {
         oauth_error: bool,
         cx: &mut Context<Self>,
     ) {
-        // The read of the account settings facts makes no sign-in wait. The dialog opens now and
-        // starts its flow when the read gives the runtime back.
+        // A background read makes no sign-in wait. The dialog opens now and starts its flow when
+        // the read gives the runtime back.
         let reading = self.cloud.background_read && self.cloud_runtime.is_none();
         if self.cloud.busy
             && !reading

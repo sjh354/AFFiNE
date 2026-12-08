@@ -23,6 +23,8 @@ The desktop shell starts in a local workspace. The composition root attaches a `
 
 The host stores the workspace move snapshot before the create request. It applies a durable, idempotent workspace registry switch before the shell releases the source write fence. It stores a local copy before completing a sign-out that keeps unsynced changes.
 
+Both hosts also give the `DesktopCloud` its billing and license ports (`DesktopCloud::with_billing`, `DesktopCloud::with_license`). The `License` page of an owned self-hosted workspace activates a key, installs a license file of at most 1 MiB, replaces a one-time license, and deactivates a license after a confirmation (`cloud/license_ops.rs`). Only an expired session or a deleted account ends the session. Every other refusal of a license change, also a revoked permission, shows on the page and fences no workspace.
+
 On native desktop the file vault serializes generation checks with one file lock. The host supplies the cipher of each record. The vault keeps retired epochs apart from active ciphertext. A record that the cipher can never open (`VaultError::Storage`) is retired at its load, so the account restores as signed out and a new sign-in replaces it; a `VaultError::TemporarilyUnavailable` cipher changes no file. The OAuth receiver accepts one loopback callback with the expected path, host and state.
 
 ## Collaboration surfaces

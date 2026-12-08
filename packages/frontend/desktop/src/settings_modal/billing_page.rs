@@ -270,7 +270,11 @@ impl SettingsModal {
                     shell.request_server_capabilities(cx);
                 }
                 if probe_team {
-                    let page = (shell.cloud.billing.workspace.as_ref())
+                    // Only a read of this workspace keeps its page: another workspace starts at
+                    // its first page.
+                    let page = shell
+                        .workspace_billing_key()
+                        .and_then(|key| BillingEntry::of(&shell.cloud.billing.workspace, &key))
                         .and_then(|entry| entry.data.as_ref())
                         .map_or(0, |(page, _)| *page);
                     shell.fetch_billing(BillingTarget::Workspace, page, open, cx);
