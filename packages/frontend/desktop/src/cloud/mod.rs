@@ -7,6 +7,7 @@ pub(crate) mod comments;
 pub use comments::CommentContent;
 mod controller;
 mod deployment;
+mod enable_cloud_ops;
 mod history_ops;
 pub(crate) mod input;
 mod invite_ops;
@@ -146,6 +147,10 @@ pub struct DesktopCloudState {
     /// with the sign-in generation of the account when the user asked for it.
     pub(crate) deferred_sign_out: Option<(AccountScope, Option<u64>)>,
     pub(super) sign_in_pending: bool,
+    /// The timer that asks again for a sign-out that waits for sync. A new timer replaces it.
+    sign_out_retry_task: Option<ui::Task<()>>,
+    /// The timer that drives the next step of the workspace move. A new timer replaces it.
+    enable_cloud_retry_task: Option<ui::Task<()>>,
     pub(super) cancel_provider_probe: Option<Box<dyn FnOnce()>>,
     pub(crate) error: Option<String>,
     pub(crate) wake_sign_in_for_cloud: bool,

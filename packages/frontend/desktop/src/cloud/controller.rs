@@ -113,7 +113,7 @@ pub struct DesktopCloud {
     // A server can require a captcha before it sends a code or link.
     checked_flow: bool,
     pub(crate) notice: Option<String>,
-    committed_workspace: Option<affine_client::enable_cloud::SwitchCommit>,
+    pub(super) committed_workspace: Option<affine_client::enable_cloud::SwitchCommit>,
 }
 
 impl DesktopCloud {
@@ -554,6 +554,7 @@ impl DesktopCloud {
             progress => progress,
         };
         if let SignOutProgress::SignedOut { effects } = &progress {
+            self.stop_migration(scope, true).await;
             self.accounts.remove(scope);
             self.apply_effects(
                 effects
@@ -630,22 +631,6 @@ impl DesktopCloud {
         Ok(Some((id, workspace)))
     }
 
-    pub(crate) async fn adopt_migration(&mut self, candidate: &str) -> ClientResult<()> {
-        let migration = self
-            .migration
-            .as_mut()
-            .ok_or_else(|| ClientError::Store("There is no workspace move to resume.".into()))?;
-        migration.adopt(candidate).await
-    }
-
-    pub async fn cancel_migration(&mut self) -> ClientResult<()> {
-        if let Some(migration) = self.migration.as_mut() {
-            migration.cancel().await?;
-        }
-        self.migration = None;
-        Ok(())
-    }
-
     pub async fn on_remote_error(
         &mut self,
         scope: &AccountScope,
@@ -653,8 +638,10 @@ impl DesktopCloud {
         error: RemoteError,
         now_ms: i64,
     ) -> ClientResult<()> {
+        let account_sealed = workspace_id.is_none() || error == RemoteError::AccountDeleted;
         match error {
             RemoteError::SessionExpired => {
+                self.stop_migration(scope, false).await;
                 self.coordinator.on_session_expired(scope);
                 self.host
                     .apply_account_effect(
@@ -667,6 +654,9 @@ impl DesktopCloud {
                     .await?;
             }
             RemoteError::PermissionRevoked | RemoteError::AccountDeleted => {
+                if account_sealed {
+                    self.stop_migration(scope, true).await;
+                }
                 let effects = self.coordinator.on_permission_revoked(scope, workspace_id);
                 self.apply_effects(effects, now_ms).await?;
             }

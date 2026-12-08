@@ -19,13 +19,10 @@ use affine_store::{AccountScope, CanonicalOrigin, DocRoute};
 use ui::Context;
 
 use super::{
-    CloudBinding, CloudDialog, CloudMoveRequest, DesktopAuthCallback, DesktopCloud,
-    DesktopCloudState, DesktopCloudWorkspace, DesktopReleaseChannel, DesktopSignInAction,
+    CloudDialog, DesktopAuthCallback, DesktopCloud, DesktopCloudState, DesktopReleaseChannel,
+    DesktopSignInAction,
 };
-use crate::{
-    DesktopRoute, DesktopShellView,
-    doc_store::{SessionWriter, WorkspaceKind},
-};
+use crate::{DesktopRoute, DesktopShellView, doc_store::WorkspaceKind};
 
 impl DesktopShellView {
     pub fn attach_cloud(&mut self, cloud: DesktopCloud, cx: &mut Context<Self>) {
@@ -376,134 +373,61 @@ impl DesktopShellView {
             return;
         }
         let (now_ms, task_scope) = (self.cloud_now_ms(), scope.clone());
-        self.run_cloud(async move |cloud| cloud.sign_out(&task_scope, choice, now_ms).await, move |this, progress, cx| {
-            match progress {
-                SignOutProgress::Blocked(SignOutGuard::UnsyncedChanges { pending_count, .. }) => {
-                    this.cloud.dialog = Some(CloudDialog::SignOut { scope, pending_count, choice: None });
-                }
-                SignOutProgress::WaitingForSync { pending_count } => {
-                    this.cloud.dialog = Some(CloudDialog::SignOut {
-                        scope: scope.clone(), pending_count, choice: Some(SignOutChoice::WaitUntilSynced),
-                    });
-                    this.schedule_cloud_retry(cx, move |this, cx| {
-                        if matches!(&this.cloud.dialog, Some(CloudDialog::SignOut { scope: waiting, choice: Some(SignOutChoice::WaitUntilSynced), .. }) if waiting == &scope) {
-                            this.sign_out_cloud(scope, None, cx);
-                        }
-                    });
-                }
-                SignOutProgress::SignedOut { .. } => {
-                    this.cloud.dialog = None;
-                    this.collab.history_recovery.clear();
-                }
-                _ => {}
-            }
-        }, cx);
-    }
-    pub(crate) fn open_enable_cloud(&mut self, cx: &mut Context<Self>) {
-        self.state.sidebar.dismiss_popups();
-        if self.cloud.move_request.is_some()
-            || self
-                .cloud
-                .active_scope
-                .as_ref()
-                .is_some_and(|scope| self.cloud.access(scope) == AccountAccess::Active)
-        {
-            self.cloud.dialog = Some(CloudDialog::EnableCloud);
-            cx.notify();
-        } else {
-            self.cloud.wake_sign_in_for_cloud = true;
-            self.open_cloud_sign_in(None, None, String::new(), cx);
-        }
-    }
-    pub(crate) fn advance_enable_cloud(&mut self, cx: &mut Context<Self>) {
-        if self.cloud.move_request.is_none() {
-            let Some(scope) = self.cloud.active_scope.clone() else {
-                return;
-            };
-            let local = self.state.store.active_workspace();
-            self.cloud.move_request = Some(CloudMoveRequest {
-                scope,
-                local_id: local.id.clone(),
-                name: local.name.clone(),
-            });
-        }
-        let Some(request) = self.cloud.move_request.clone() else {
-            return;
-        };
-        let (task_request, now_ms) = (request.clone(), self.cloud_now_ms());
         self.run_cloud(
-            async move |cloud| {
-                Ok(cloud
-                    .advance_migration(
-                        &task_request.scope,
-                        &task_request.local_id,
-                        &task_request.name,
-                        now_ms,
-                    )
-                    .await?)
-            },
-            move |this, done, cx| {
-                if let Some((id, replica)) = done {
-                    let activate = this.state.store.active_workspace().id == request.local_id;
-                    this.mount_cloud_workspace(
-                        request.scope,
-                        id,
-                        request.name,
-                        replica,
-                        activate,
-                        cx,
-                    );
-                    this.cloud.move_request = None;
-                    if matches!(this.cloud.dialog, Some(CloudDialog::EnableCloud)) {
-                        this.cloud.dialog = None;
+            async move |cloud| cloud.sign_out(&task_scope, choice, now_ms).await,
+            move |this, progress, cx| {
+                this.cloud.sign_out_retry_task = None;
+                match progress {
+                    SignOutProgress::Blocked(SignOutGuard::UnsyncedChanges {
+                        pending_count,
+                        ..
+                    }) => {
+                        this.cloud.dialog = Some(CloudDialog::SignOut {
+                            scope,
+                            pending_count,
+                            choice: None,
+                        });
                     }
-                } else if matches!(
-                    this.cloud.migration_phase,
-                    Some(
-                        affine_client::enable_cloud::EnableCloudPhase::Copying
-                            | affine_client::enable_cloud::EnableCloudPhase::CatchingUp
-                            | affine_client::enable_cloud::EnableCloudPhase::Switching
-                            | affine_client::enable_cloud::EnableCloudPhase::Cloud
-                    )
-                ) {
-                    this.schedule_cloud_retry(cx, |this, cx| {
-                        if this.cloud.move_request.is_some() {
-                            this.advance_enable_cloud(cx);
-                        }
-                    });
+                    SignOutProgress::WaitingForSync { pending_count } => {
+                        this.cloud.dialog = Some(CloudDialog::SignOut {
+                            scope: scope.clone(),
+                            pending_count,
+                            choice: Some(SignOutChoice::WaitUntilSynced),
+                        });
+                        let retry = this.cloud_retry(cx, move |this, cx| {
+                            if matches!(&this.cloud.dialog, Some(CloudDialog::SignOut {
+                                scope: waiting,
+                                choice: Some(SignOutChoice::WaitUntilSynced),
+                                ..
+                            }) if waiting == &scope)
+                            {
+                                this.sign_out_cloud(scope, None, cx);
+                            }
+                        });
+                        this.cloud.sign_out_retry_task = Some(retry);
+                    }
+                    SignOutProgress::SignedOut { .. } => {
+                        this.cloud.dialog = None;
+                        this.collab.history_recovery.clear();
+                        this.stop_enable_cloud(&scope, AccountAccess::SignedOut);
+                    }
+                    _ => {}
                 }
             },
             cx,
         );
     }
-    fn schedule_cloud_retry(
+    /// Run `retry` one second later on the scheduler clock. Dropping the task stops it.
+    pub(super) fn cloud_retry(
         &self,
         cx: &mut Context<Self>,
         retry: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
-    ) {
+    ) -> ui::Task<()> {
         let clock = self.cloud_clock.0.clone();
         cx.spawn(async move |shell, cx| {
             clock.timer(Duration::from_secs(1)).await;
             let _ = shell.update(cx, retry);
         })
-        .detach();
-    }
-    pub(crate) fn adopt_enable_cloud(&mut self, candidate: String, cx: &mut Context<Self>) {
-        self.run_cloud(
-            async move |cloud| Ok(cloud.adopt_migration(&candidate).await?),
-            |this, (), cx| this.advance_enable_cloud(cx),
-            cx,
-        );
-    }
-    pub(crate) fn cancel_enable_cloud(&mut self, cx: &mut Context<Self>) {
-        self.run_cloud(
-            async move |cloud| Ok(cloud.cancel_migration().await?),
-            |this, (), _| {
-                this.cloud.dialog = None;
-                this.cloud.move_request = None;
-            },
-            cx,
-        );
     }
     pub fn cloud_remote_error(
         &mut self,
@@ -521,6 +445,12 @@ impl DesktopShellView {
             _ => None,
         };
         if let Some(access) = access {
+            if access == AccountAccess::ReauthRequired
+                || workspace_id.is_none()
+                || error == RemoteError::AccountDeleted
+            {
+                self.stop_enable_cloud(&scope, access);
+            }
             if access == AccountAccess::Sealed
                 && let Some(id) = &workspace_id
             {
@@ -581,96 +511,6 @@ impl DesktopShellView {
             binding.collaborators = collaborators;
             cx.notify();
         }
-    }
-    pub fn select_cloud_workspace(
-        &mut self,
-        scope: AccountScope,
-        id: String,
-        name: String,
-        cx: &mut Context<Self>,
-    ) {
-        let (task_scope, task_id) = (scope.clone(), id.clone());
-        self.run_cloud(
-            async move |cloud| Ok(cloud.open_workspace(&task_scope, &task_id).await?),
-            move |this, replica, cx| {
-                this.mount_cloud_workspace(scope, id, name, replica, true, cx);
-            },
-            cx,
-        );
-    }
-    fn mount_cloud_workspace(
-        &mut self,
-        scope: AccountScope,
-        id: String,
-        name: String,
-        replica: DesktopCloudWorkspace,
-        activate: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if self
-            .cloud
-            .pending_errors
-            .iter()
-            .any(|(pending_scope, pending_id, error)| {
-                pending_scope == &scope
-                    && pending_id
-                        .as_ref()
-                        .is_none_or(|pending_id| pending_id == &id)
-                    && matches!(
-                        error,
-                        RemoteError::PermissionRevoked | RemoteError::AccountDeleted
-                    )
-            })
-        {
-            return;
-        }
-        let state = &mut self.state.store;
-        let (index, shell_id) = self.cloud.register_workspace(state, &scope, &id, name);
-        if !activate {
-            crate::workbench::show_workspace_move_complete(cx);
-            return;
-        }
-        self.sync_editors(cx);
-        self.save_local_workspaces();
-        #[cfg(not(target_family = "wasm"))]
-        if let Err(error) = self.disconnect_workspace() {
-            self.cloud.error = Some(error.to_string());
-            return;
-        }
-        let binding = self.cloud.binding.take();
-        let former = binding.map(|_| self.state.store.active_workspace_idx);
-        let store = &mut self.state.store;
-        if store.active_workspace_idx != index {
-            store.workspace_buckets.insert(index, replica.bucket);
-            self.state.switch_workspace(index);
-        }
-        if let Some(former) = former.filter(|former| *former != index) {
-            self.state.store.workspace_buckets.remove(&former);
-        }
-        let (now_ms, editor_updates) =
-            (self.state.logical_clock_ms, replica.editor_updates.clone());
-        self.state.store.bind_writer(SessionWriter::new(
-            shell_id.clone(),
-            replica.session.clone(),
-            replica.editor_updates,
-            now_ms,
-        ));
-        self.cloud.active_scope = Some(scope.clone());
-        self.cloud.binding = Some(CloudBinding {
-            scope,
-            remote_id: id,
-            shell_id,
-            session: replica.session,
-            editor_updates,
-            doc_id: None,
-            collaborators: Vec::new(),
-            #[cfg(target_arch = "wasm32")]
-            web_root_revision: None,
-            #[cfg(target_arch = "wasm32")]
-            web_doc_revisions: Default::default(),
-        });
-        self.state.sidebar.dismiss_popups();
-        self.sync_history_recovery_context();
     }
     pub(crate) fn select_local_workspace(
         &mut self,

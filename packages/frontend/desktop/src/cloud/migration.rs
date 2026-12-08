@@ -10,6 +10,8 @@ use affine_client::{
 };
 use affine_store::{AccountScope, PeerSyncEvent, PeerSyncState};
 
+use super::DesktopCloud;
+
 /// Host I/O for a move. A commit must apply the switch durably and be safe to retry.
 pub trait DesktopMigrationHost {
     /// Send queued operations and collect receipts for this target. Each pass may return
@@ -29,6 +31,7 @@ pub trait DesktopMigrationHost {
 }
 
 pub struct DesktopMigration {
+    scope: AccountScope,
     state: EnableCloud,
     source: Box<dyn CloudCopySource>,
     peer: Box<dyn DocumentPeer>,
@@ -50,8 +53,9 @@ impl DesktopMigration {
         rewriter: Box<dyn ReferenceRewriter>,
         host: Box<dyn DesktopMigrationHost>,
     ) -> Self {
-        let state = EnableCloud::new(scope, source.local_workspace_id(), name);
+        let state = EnableCloud::new(scope.clone(), source.local_workspace_id(), name);
         Self {
+            scope,
             state,
             source,
             peer,
@@ -86,6 +90,10 @@ impl DesktopMigration {
         } else {
             self.state.phase()
         }
+    }
+
+    fn scope(&self) -> &AccountScope {
+        &self.scope
     }
 
     pub(crate) fn candidates(&self) -> Vec<String> {
@@ -227,6 +235,15 @@ impl DesktopMigration {
         Ok(None)
     }
 
+    /// Release the write fence of a switch that did not commit. The move goes back to
+    /// `CatchingUp` and sends no request, so it can continue after a new sign-in.
+    async fn release_fence(&mut self) -> ClientResult<()> {
+        if *self.state.phase() == EnableCloudPhase::Switching {
+            self.state.release_switch(self.source.as_mut()).await?;
+        }
+        Ok(())
+    }
+
     pub async fn cancel(&mut self) -> ClientResult<()> {
         if self.abandoned_remote.is_none() {
             self.abandoned_remote = self.state.cancel(self.source.as_mut()).await?;
@@ -235,5 +252,43 @@ impl DesktopMigration {
         self.host.finish(self.abandoned_remote.clone()).await?;
         self.abandoned_remote = None;
         Ok(())
+    }
+}
+
+impl DesktopCloud {
+    pub(crate) async fn adopt_migration(&mut self, candidate: &str) -> ClientResult<()> {
+        let migration = self
+            .migration
+            .as_mut()
+            .ok_or_else(|| ClientError::Store("There is no workspace move to resume.".into()))?;
+        migration.adopt(candidate).await
+    }
+
+    pub async fn cancel_migration(&mut self) -> ClientResult<()> {
+        if let Some(migration) = self.migration.as_mut() {
+            migration.cancel().await?;
+        }
+        self.migration = None;
+        Ok(())
+    }
+
+    /// Release the write fence of the move of `scope`. With `drop_move`, also drop the move
+    /// without a request, because the credential of the account is no longer valid. Without
+    /// it, the move stays for the next sign-in of the account.
+    pub(super) async fn stop_migration(&mut self, scope: &AccountScope, drop_move: bool) {
+        let Some(migration) = self
+            .migration
+            .as_mut()
+            .filter(|migration| migration.scope() == scope)
+        else {
+            return;
+        };
+        if let Err(error) = migration.release_fence().await {
+            self.notice.get_or_insert_with(|| error.to_string());
+        }
+        if drop_move {
+            self.migration = None;
+            self.committed_workspace = None;
+        }
     }
 }
