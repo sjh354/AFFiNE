@@ -170,6 +170,14 @@ impl Shell {
             .update(|cx| self.handle.update(cx, f).expect("shell"))
     }
 
+    fn window<R>(&self, f: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        self.app.update(|cx| {
+            ui::AnyWindowHandle::from(self.handle)
+                .update(cx, |_, window, cx| f(window, cx))
+                .unwrap()
+        })
+    }
+
     fn open_doc(&self, doc: &str) {
         self.update(|shell, _, cx| {
             shell.state_mut().open_doc_in_active_pane(doc);
@@ -315,6 +323,7 @@ fn an_app_root_uses_tabs_locale_editor_actions_and_the_editor_handle_through_pub
     // The handle edits the shown page in one step.
     let handle = shell.app.update(|cx| editors.active(cx)).expect("handle");
     assert_eq!(handle.scope().doc_id, DOC);
+    let commits_before = shell.app.update(|cx| handle.local_commits(cx)).unwrap();
     let edit = shell.app.update(|cx| {
         handle.edit_page(cx, |page| {
             let snapshot = page.read_page_snapshot()?;
@@ -339,6 +348,18 @@ fn an_app_root_uses_tabs_locale_editor_actions_and_the_editor_handle_through_pub
             .contains(&"probe-empty".to_owned())
     );
     shell.frame();
+    assert_eq!(
+        shell.app.update(|cx| handle.local_commits(cx)).unwrap(),
+        commits_before + 1
+    );
+    assert!(
+        shell
+            .app
+            .update(|cx| handle.read_page(cx))
+            .unwrap()
+            .block("probe-empty")
+            .is_some()
+    );
     assert!(
         shell
             .app
@@ -375,9 +396,78 @@ fn an_app_root_uses_tabs_locale_editor_actions_and_the_editor_handle_through_pub
     assert_eq!(shell.last_surface(), Some(HostActionSurface::SlashMenu));
     assert!(shell.panel_shown());
 
+    // The handle reads the page, tracks local commits, and undoes the last local step.
+    let before_undo_edit = shell.app.update(|cx| handle.local_commits(cx)).unwrap();
+    let added = shell.app.update(|cx| {
+        handle.edit_page(cx, |page| {
+            let snapshot = page.read_page_snapshot()?;
+            let (parent, slot) = find_parent(snapshot.root.as_ref().unwrap(), "p-1").unwrap();
+            let spec = BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "probe undo".into(),
+            };
+            page.add_block(
+                "probe-undo",
+                spec,
+                Some(&parent.id),
+                Some(slot as u64 + 1),
+                0,
+            )?;
+            Ok(())
+        })
+    });
+    assert!(
+        added
+            .unwrap()
+            .changed_blocks
+            .contains(&"probe-undo".to_owned())
+    );
+    shell.frame();
+    assert_eq!(
+        shell.app.update(|cx| handle.local_commits(cx)).unwrap(),
+        before_undo_edit + 1
+    );
+    assert!(
+        shell
+            .app
+            .update(|cx| handle.read_page(cx))
+            .unwrap()
+            .block("probe-undo")
+            .is_some()
+    );
+    shell.window(|window, cx| handle.undo(window, cx)).unwrap();
+    shell.frame();
+    assert_eq!(
+        shell.app.update(|cx| handle.local_commits(cx)).unwrap(),
+        before_undo_edit + 2
+    );
+    assert!(
+        shell
+            .app
+            .update(|cx| handle.read_page(cx))
+            .unwrap()
+            .block("probe-undo")
+            .is_none()
+    );
+
     // Another document in the pane makes the handle stale and closes the panel.
     shell.open_doc(&docs[0]);
     let stale = shell.app.update(|cx| handle.selection_snapshot(cx));
     assert!(matches!(stale, Err(EditorError::Stale)), "{stale:?}");
+    let stale_page = shell.app.update(|cx| handle.read_page(cx));
+    assert!(
+        matches!(stale_page, Err(EditorError::Stale)),
+        "{stale_page:?}"
+    );
+    let stale_commits = shell.app.update(|cx| handle.local_commits(cx));
+    assert!(
+        matches!(stale_commits, Err(EditorError::Stale)),
+        "{stale_commits:?}"
+    );
+    let stale_undo = shell.window(|window, cx| handle.undo(window, cx));
+    assert!(
+        matches!(stale_undo, Err(EditorError::Stale)),
+        "{stale_undo:?}"
+    );
     assert!(!shell.panel_shown());
 }

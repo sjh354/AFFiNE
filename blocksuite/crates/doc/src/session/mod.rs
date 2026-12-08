@@ -239,6 +239,7 @@ pub struct PageDocSession {
     surface_element_order: RefCell<BTreeMap<String, Vec<String>>>,
     table_extra_axis_ids: RefCell<BTreeMap<String, (u64, Vec<String>, Vec<String>)>>,
     revision: Cell<u64>,
+    local_commits: Cell<u64>,
     order_key_counter: Cell<u64>,
     in_untracked_tx: Cell<bool>,
     last_text_deletion: Option<(String, u64)>,
@@ -279,6 +280,7 @@ impl PageDocSession {
             surface_element_order: RefCell::new(BTreeMap::new()),
             table_extra_axis_ids: RefCell::new(BTreeMap::new()),
             revision: Cell::new(0),
+            local_commits: Cell::new(0),
             order_key_counter: Cell::new(0),
             in_untracked_tx: Cell::new(false),
             last_text_deletion: None,
@@ -320,12 +322,19 @@ impl PageDocSession {
         self.revision.get()
     }
 
+    /// Number of tracked local commits applied to this page.
+    pub fn local_commits(&self) -> u64 {
+        self.local_commits.get()
+    }
+
     pub(super) fn bump_revision(&self) {
         self.revision.set(self.revision.get().wrapping_add(1));
     }
 
     pub(super) fn record_commit(&mut self, commit: PageCommit) -> PageCommit {
         if commit.is_some() {
+            self.local_commits
+                .set(self.local_commits.get().wrapping_add(1));
             self.last_text_deletion = None;
             self.record_revision(commit.as_slice());
         }

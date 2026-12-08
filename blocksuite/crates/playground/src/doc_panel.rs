@@ -221,17 +221,31 @@ impl PlaygroundView {
     /// block below a collapsed block shows first: its folds open in local view state only,
     /// and the next frame puts it 24 px below the top edge.
     pub fn scroll_to_block(&mut self, block_id: &str, cx: &mut ui::Context<Self>) -> bool {
-        if let Some(y) = self
-            .flow_layout()
-            .and_then(|layout| layout.block(block_id).map(|b| b.y))
-        {
+        let fresh_layout = self
+            .layout
+            .as_ref()
+            .filter(|(key, _)| key.doc_rev == self.doc_rev)
+            .map(|(_, layout)| layout);
+        if let Some(y) = fresh_layout.and_then(|layout| layout.block(block_id).map(|b| b.y)) {
             self.scroll_y = (y - 24.0).clamp(0.0, self.max_scroll);
-        } else if let Some(snapshot) = self.snapshot.clone()
-            && self
+            self.reading_anchor = None;
+            self.page_scroll_fling = None;
+            self.editor.reveal = false;
+        } else if let Some(snapshot) = self.snapshot.clone() {
+            let revealed = self
                 .flow
-                .reveal_collapsed_ancestors(&snapshot, &[block_id.to_owned()])
-        {
-            self.env_rev = self.env_rev.wrapping_add(1);
+                .reveal_collapsed_ancestors(&snapshot, &[block_id.to_owned()]);
+            let pending_in_page = fresh_layout.is_none()
+                && snapshot
+                    .root
+                    .as_ref()
+                    .is_some_and(|root| root.walk().any(|node| node.id == block_id));
+            if !revealed && !pending_in_page {
+                return false;
+            }
+            if revealed {
+                self.env_rev = self.env_rev.wrapping_add(1);
+            }
             self.page_scroll_fling = None;
             self.editor.reveal = false;
             self.reading_anchor = Some((block_id.to_owned(), 24.0));

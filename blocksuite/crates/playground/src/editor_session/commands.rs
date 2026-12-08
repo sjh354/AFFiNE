@@ -39,13 +39,13 @@ pub(crate) fn take_history_reject_fallback_hits() -> usize {
 }
 
 impl PlaygroundView {
-    pub(crate) fn history(
-        &mut self,
-        redo: bool,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> DocResult {
-        if self.mode == crate::PlaygroundMode::Page && self.page_readonly {
+    /// Undo or redo the last local step of the shown page, as `Mod+Z` and `Mod+Shift+Z` do.
+    pub fn history(&mut self, redo: bool, w: &mut Window, cx: &mut Context<Self>) -> DocResult {
+        let readonly = match self.mode {
+            crate::PlaygroundMode::Page => self.page_readonly,
+            crate::PlaygroundMode::Edgeless => self.edgeless_readonly,
+        };
+        if readonly {
             return Ok(());
         }
         let sel = self.editor.selection.clone();

@@ -8,9 +8,9 @@ use std::{
     rc::Rc,
 };
 
-use blocksuite_playground_doc::{DocResult, session::PageDocSession};
+use blocksuite_playground_doc::{DocResult, read::PageSnapshot, session::PageDocSession};
 use playground::{EditRejected, EditorSelection, PageEdit, PlaygroundView};
-use ui::{App, Entity, EntityId, WeakEntity};
+use ui::{App, Entity, EntityId, WeakEntity, Window};
 
 use super::DocScope;
 use crate::{DesktopShellView, split_view::PaneId};
@@ -238,8 +238,38 @@ impl EditorHandle {
             .map_err(EditorError::Rejected)
     }
 
-    /// Draw a box around `block_id` for `duration_ms` without a document write. Returns
-    /// `false` when the document has no such block or the editor shows Edgeless mode.
+    /// The page that the pane shows, as its editor read it last.
+    pub fn read_page(&self, cx: &App) -> Result<Rc<PageSnapshot>, EditorError> {
+        let (view, _) = self.view(cx)?;
+        view.read(cx)
+            .shared_page_snapshot()
+            .ok_or(EditorError::Stale)
+    }
+
+    /// Undo the last local step of the page, as `Mod+Z` does in the editor of the pane.
+    /// `window` is the window of the pane.
+    pub fn undo(&self, window: &mut Window, cx: &mut App) -> Result<(), EditorError> {
+        let selection = self.selection_snapshot(cx)?;
+        if selection.readonly {
+            return Err(EditorError::ReadOnly);
+        }
+        if selection.composing {
+            return Err(EditorError::Composing);
+        }
+        let (view, _) = self.view(cx)?;
+        view.update(cx, |view, cx| view.history(false, window, cx))
+            .map_err(|err| EditorError::Rejected(EditRejected::Doc(err)))
+    }
+
+    /// The number of local commits of the editor of the pane. Two equal reads tell that no
+    /// local change, of the user or of a contribution, came between them.
+    pub fn local_commits(&self, cx: &App) -> Result<u64, EditorError> {
+        Ok(self.view(cx)?.0.read(cx).local_commits())
+    }
+
+    /// Scroll `block_id` into view when needed and draw a box around it for `duration_ms`
+    /// without a document write. Returns `false` when the document has no such block or the
+    /// editor shows Edgeless mode.
     pub fn highlight_block(
         &self,
         block_id: &str,

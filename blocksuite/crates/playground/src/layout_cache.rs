@@ -46,7 +46,7 @@ use crate::{
 /// are local to one block: they are not in `FlowInput::env_rev`, which every block hashes.
 #[derive(Clone, PartialEq)]
 pub(crate) struct LayoutKey {
-    doc_rev: u64,
+    pub(crate) doc_rev: u64,
     draft_hash: u64,
     db_revision: u64,
     table_focus_hash: u64,

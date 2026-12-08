@@ -12,6 +12,8 @@ use ui::{App, Bounds, Context, KeyDownEvent, Pixels, Task, Window, div, prelude:
 
 pub use blocksuite_editor::overlays::{HostAction, HostActionSurface};
 
+use blocksuite_playground_doc::read::PageSnapshot;
+
 use crate::{PlaygroundMode, PlaygroundView, editor_session::DocPoint};
 
 /// A host action that the user started on a page.
@@ -83,6 +85,17 @@ impl PlaygroundView {
         self.host_actions.page_generation
     }
 
+    /// The shown page as the view read it last, shared without a copy.
+    pub fn shared_page_snapshot(&self) -> Option<Rc<PageSnapshot>> {
+        self.snapshot.clone()
+    }
+
+    /// The number of tracked local commits applied to the shown page. A host compares two
+    /// reads to tell whether a local change came between them.
+    pub fn local_commits(&self) -> u64 {
+        self.page().map_or(0, |page| page.local_commits())
+    }
+
     pub(crate) fn bump_page_generation(&mut self) {
         self.host_actions.page_generation = self.host_actions.page_generation.wrapping_add(1);
         self.clear_block_highlight();
@@ -105,8 +118,8 @@ impl PlaygroundView {
         })
     }
 
-    /// Draw a box around `block_id` for `duration_ms` without changing the document. Returns
-    /// `false` when the shown page has no such block.
+    /// Scroll `block_id` into view when needed and draw a box around it for `duration_ms`
+    /// without changing the document. Returns `false` when the shown page has no such block.
     pub fn highlight_block(
         &mut self,
         block_id: &str,
@@ -121,6 +134,16 @@ impl PlaygroundView {
                 .is_none()
         {
             return false;
+        }
+        let viewport_h = (self.window_size.1 - self.topbar_height()).max(0.0);
+        let in_viewport = self
+            .layout
+            .as_ref()
+            .filter(|(key, _)| key.doc_rev == self.doc_rev)
+            .and_then(|(_, layout)| layout.block(block_id).map(|block| block.rect()))
+            .is_some_and(|r| r.y >= self.scroll_y && r.bottom() <= self.scroll_y + viewport_h);
+        if !in_viewport {
+            let _ = self.scroll_to_block(block_id, cx);
         }
         self.host_actions.highlight = Some(block_id.to_owned());
         self.host_actions.highlight_timer = Some(cx.spawn(async move |this, cx| {

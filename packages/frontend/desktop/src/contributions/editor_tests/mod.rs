@@ -2,6 +2,8 @@
 //! Editor actions on a mounted shell driven by keys and clicks, and the lifecycle of
 //! `EditorHandle`.
 
+mod handle;
+
 use std::cell::{Cell, RefCell};
 use std::{rc::Rc, time::Duration};
 
@@ -62,6 +64,14 @@ impl Ui {
 
     fn app<T>(&self, f: impl FnOnce(&mut App) -> T) -> T {
         self.app.update(f)
+    }
+
+    fn window<T>(&self, f: impl FnOnce(&mut Window, &mut App) -> T) -> T {
+        self.app.update(|cx| {
+            AnyWindowHandle::from(self.handle)
+                .update(cx, |_, window, cx| f(window, cx))
+                .unwrap()
+        })
     }
 
     fn editor(&self) -> Entity<PlaygroundView> {
@@ -179,170 +189,6 @@ fn add_paragraph(id: &'static str) -> impl FnOnce(&mut PageDocSession) -> DocRes
         };
         page.add_block(id, spec, Some(&parent.id), Some(slot as u64 + 1), 0)?;
         Ok(())
-    }
-}
-
-#[test]
-fn editor_handle_edits_highlights_and_goes_stale_with_its_pane() {
-    let ui = Ui::new();
-    let handle = ui.handle().expect("handle of the shown document");
-    assert_eq!(handle.scope().doc_id, DOC);
-
-    // An edit is one tracked commit that reaches the store.
-    ui.add_paragraph("e-1");
-    ui.shell(|shell, _, _| {
-        assert!(
-            shell
-                .state
-                .store
-                .get_doc(DOC)
-                .unwrap()
-                .snapshot
-                .block("e-1")
-                .is_some()
-        );
-    });
-
-    // A highlight paints a box, writes nothing, and ends after its duration.
-    let before = ui.state_vector();
-    assert!(
-        ui.app(|cx| handle.highlight_block("p-1", 2_000, cx))
-            .unwrap()
-    );
-    assert!(
-        !ui.app(|cx| handle.highlight_block("missing", 2_000, cx))
-            .unwrap()
-    );
-    assert!(ui.has("page.host_highlight"));
-    assert_eq!(ui.state_vector(), before);
-    ui.platform.advance_clock(Duration::from_millis(2_000));
-    assert!(!ui.has("page.host_highlight"));
-
-    // A locked pane and an active composition refuse an edit before any write.
-    let (pane, tab) = ui.shell(|shell, _, cx| {
-        let pane = shell.state.split.active();
-        let ids = (pane.id, pane.active_tab().id);
-        assert!(shell.toggle_pane_lock(ids.0, ids.1, DOC));
-        cx.notify();
-        ids
-    });
-    let locked = ui.app(|cx| handle.edit_page(cx, add_paragraph("e-locked")));
-    assert!(matches!(locked, Err(EditorError::ReadOnly)), "{locked:?}");
-    assert!(ui.app(|cx| handle.selection_snapshot(cx)).unwrap().readonly);
-    ui.shell(|shell, _, cx| {
-        assert!(!shell.toggle_pane_lock(pane, tab, DOC));
-        cx.notify();
-    });
-    ui.select("p-1", 0, 0);
-    ui.view(|view, window, cx| view.replace_and_mark_text_in_range(None, "ni", None, window, cx));
-    let composing = ui.app(|cx| handle.edit_page(cx, add_paragraph("e-ime")));
-    assert!(
-        matches!(composing, Err(EditorError::Composing)),
-        "{composing:?}"
-    );
-    assert!(
-        ui.app(|cx| handle.selection_snapshot(cx))
-            .unwrap()
-            .composing
-    );
-    assert_eq!(ui.state_vector(), before);
-    ui.view(|view, window, cx| view.unmark_text(window, cx));
-    ui.frame();
-
-    // Another document in the pane makes the handle stale, also after the pane comes back.
-    let other = ui.shell(|shell, _, cx| {
-        let other = (shell.state.store.docs.iter())
-            .find(|(id, entry)| id.as_str() != DOC && !entry.meta.trashed)
-            .map(|(id, _)| id.clone())
-            .unwrap();
-        shell.state.open_doc_in_active_pane(&other);
-        cx.notify();
-        other
-    });
-    ui.frame();
-    let steps: [(&str, Option<&str>); 3] = [
-        ("other document", Some(other.as_str())),
-        ("first document again", Some(DOC)),
-        ("no document", None),
-    ];
-    for (step, shown) in steps {
-        ui.shell(|shell, _, cx| {
-            match shown {
-                Some(doc) => shell.state.open_doc_in_active_pane(doc),
-                None => shell.state.navigate_active_pane(DesktopRoute::AllDocs),
-            }
-            cx.notify();
-        });
-        ui.frame();
-        let stale = ui.app(|cx| handle.edit_page(cx, add_paragraph("e-stale")));
-        assert!(
-            matches!(stale, Err(EditorError::Stale)),
-            "{step}: {stale:?}"
-        );
-        assert!(!ui.app(|cx| handle.is_live(cx)), "{step}");
-        let fresh = ui.handle();
-        assert_eq!(
-            fresh.as_ref().map(|h| h.scope().doc_id.as_str()),
-            shown,
-            "{step}"
-        );
-    }
-}
-
-#[test]
-fn editor_handle_refuses_an_edit_in_the_turn_of_a_lock_a_new_visit_or_the_trash() {
-    let ui = Ui::new();
-    let other = ui.shell(|shell, _, _| {
-        (shell.state.store.docs.iter())
-            .find(|(id, entry)| id.as_str() != DOC && !entry.meta.trashed)
-            .map(|(id, _)| id.clone())
-            .unwrap()
-    });
-    // A change of the shell with no frame after it, the error, and the change back.
-    type Change = Box<dyn Fn(&mut DesktopShellView, bool)>;
-    let lock: Change = Box::new(|shell, _| {
-        let pane = shell.state.split.active();
-        let (pane, tab) = (pane.id, pane.active_tab().id);
-        shell.toggle_pane_lock(pane, tab, DOC);
-    });
-    let revisit: Change = Box::new(move |shell, back| {
-        if !back {
-            shell.state.open_doc_in_active_pane(&other);
-            shell.state.open_doc_in_active_pane(DOC);
-        }
-    });
-    let leave: Change = Box::new(|shell, back| match back {
-        false => shell.state.navigate_active_pane(DesktopRoute::AllDocs),
-        true => shell.state.open_doc_in_active_pane(DOC),
-    });
-    let trash: Change = Box::new(|shell, back| {
-        if !back {
-            assert!(shell.state.store.trash_doc(DOC, 1));
-        }
-    });
-    let cases = [
-        ("lock", lock, "ReadOnly"),
-        ("A -> B -> A", revisit, "Stale"),
-        ("list route", leave, "Stale"),
-        ("trash", trash, "ReadOnly"),
-    ];
-    for (case, change, expected) in cases {
-        ui.frame();
-        let handle = ui.handle().expect(case);
-        let before = ui.state_vector();
-        ui.shell(|shell, _, _| change(shell, false));
-        let edit = ui.app(|cx| handle.edit_page(cx, add_paragraph("e-turn")));
-        let got = match edit {
-            Err(EditorError::ReadOnly) => "ReadOnly",
-            Err(EditorError::Stale) => "Stale",
-            _ => "other",
-        };
-        assert_eq!(got, expected, "{case}: {edit:?}");
-        assert_eq!(ui.state_vector(), before, "{case}");
-        ui.shell(|shell, _, cx| {
-            change(shell, true);
-            cx.notify();
-        });
     }
 }
 
