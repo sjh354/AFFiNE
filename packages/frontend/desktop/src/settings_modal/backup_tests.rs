@@ -413,7 +413,8 @@ fn failed_archive_aborts_local_workspace_deletion_and_preserves_state_until_retr
     });
     app.run_until_parked();
 
-    port.0.borrow_mut().archive_error = Some("disk full".into());
+    port.0.borrow_mut().archive_error =
+        Some("stat /Users/alice/deleted-workspaces/ws.affine: disk full (os error 28)".into());
     app.click(Page::Preference.id());
     app.run_until_parked();
     assert!(
@@ -458,7 +459,9 @@ fn failed_archive_aborts_local_workspace_deletion_and_preserves_state_until_retr
         assert!(shell.state.modal.is_some());
     });
     let snap = frame(&app);
-    assert!(text_of(&snap, "desktop.settings.preference.archive_error").contains("disk full"));
+    let archive_msg = text_of(&snap, "desktop.settings.preference.archive_error");
+    assert!(archive_msg.contains("disk full"), "{archive_msg}");
+    assert!(!archive_msg.contains("/Users/") && !archive_msg.contains("deleted-workspaces/"));
     assert!(port.0.borrow().items.is_empty());
 
     // Retry after fixing archive port deletes and archives cleanly.
@@ -765,4 +768,32 @@ fn open_delete_prompt_defers_archive_revision_reload_until_confirm_completes() {
     assert!(text_of(&snap, "desktop.settings.backup.item.0").contains("Gamma Archive"));
     assert!(text_of(&snap, "desktop.settings.backup.item.1").contains("Beta Archive"));
     assert!(snap.elements["desktop.settings.backup.item.0.restore"].interactive);
+}
+
+#[test]
+fn backup_ui_sanitizes_host_paths_in_rendered_errors() {
+    let port = MockArchivePort::with_items(vec![archived("alpha", "Alpha Archive", 0, 2, 2048)]);
+    let leaked = ["/Users/", "/home/", "deleted-workspaces/", "os error"];
+    port.0.borrow_mut().list_error =
+        Some("stat /Users/a/deleted-workspaces/i: Permission denied (os error 13)".into());
+    let app = session_with_port(&port, false);
+    app.click(Page::Backup.id());
+    app.run_until_parked();
+    let list_msg = text_of(&frame(&app), "desktop.settings.backup.list_error");
+    assert!(list_msg.contains("Permission denied"), "{list_msg}");
+    assert!(leaked.iter().all(|s| !list_msg.contains(s)), "{list_msg}");
+
+    port.0.borrow_mut().list_error = None;
+    port.0.borrow_mut().restore_error =
+        Some("read /home/b/deleted-workspaces/a: No such file (os error 2)".into());
+    app.click("desktop.settings.backup.retry");
+    app.run_until_parked();
+    app.click("desktop.settings.backup.item.0.restore");
+    app.run_until_parked();
+    let action_msg = text_of(&frame(&app), "desktop.settings.backup.error");
+    assert!(action_msg.contains("No such file"), "{action_msg}");
+    assert!(
+        leaked.iter().all(|s| !action_msg.contains(s)),
+        "{action_msg}"
+    );
 }

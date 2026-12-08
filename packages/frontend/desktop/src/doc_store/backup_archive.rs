@@ -129,7 +129,7 @@ impl super::DesktopDocStore {
                 },
             ))),
             Err(err) => {
-                port.set_last_archive_error(Some(err.to_string()));
+                port.set_last_archive_error(Some(format!("{err:#}")));
                 Err(err)
             }
         }

@@ -521,6 +521,14 @@ pub(super) fn run_settings_gallery(out_dir: PathBuf) -> Result<()> {
 
         click_snap(&session, "desktop.settings.editor")?;
         shot("editor", &mut violations)?;
+        reveal(&session, "desktop.settings.editor.edgeless_mindmap.layout")?;
+        for style in ["1", "2", "3", "4"] {
+            click_shown(
+                &session,
+                &format!("desktop.settings.editor.edgeless_mindmap.style.{style}"),
+            )?;
+            shot(&format!("editor-mindmap-style-{style}"), &mut violations)?;
+        }
 
         click_snap(&session, "desktop.settings.shortcuts")?;
         shot("shortcuts", &mut violations)?;

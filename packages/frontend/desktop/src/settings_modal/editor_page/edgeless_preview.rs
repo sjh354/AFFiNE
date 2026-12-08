@@ -4,17 +4,18 @@ use blocksuite_editor::edgeless::{
     EdgelessColor, ShapePreset,
     defaults::{
         BrushProps, ConnectorProps, EdgelessTextProps, FontFamily, FontStyle,
-        FontWeight as EdgelessFontWeight, FrameProps, MindmapProps, NoteProps, NoteShadow,
-        PointStyle, ShapeProps, ShapeStyle, StrokeStyle, TextAlign,
+        FontWeight as EdgelessFontWeight, FrameProps, NoteProps, NoteShadow, PointStyle,
+        ShapeProps, ShapeStyle, StrokeStyle, TextAlign,
     },
 };
-use blocksuite_playground_doc::read::{ConnectorMode, MindmapLayoutType, MindmapStyle};
+use blocksuite_playground_doc::read::ConnectorMode;
 use ui::{
     BoxShadow, Div, FontWeight, Hsla, ParentElement, PathBuilder, Styled, canvas, div, point,
     prelude::FluentBuilder, px,
 };
-use ui_tokens::ThemeMode;
+use ui_tokens::{DARK_THEME, LIGHT_THEME, ThemeMode};
 
+pub(super) use super::edgeless_mindmap_preview::mindmap_preview;
 use super::{edgeless_controls::playground_theme, edgeless_i18n::EdgelessStrings};
 use crate::{DesktopFlexExt, DesktopPalette};
 
@@ -39,19 +40,22 @@ fn ui_font_weight(weight: EdgelessFontWeight) -> FontWeight {
     }
 }
 
-fn font_family_label(family: FontFamily) -> &'static str {
+/// `(display_label, opentype_family_name)` for each Edgeless font family.
+/// `BebasNeue` and `OrelegaOne` use spaced OpenType family names in TTF/OTF metadata while
+/// keeping compact labels in the settings UI.
+pub(super) fn font_family_spec(family: FontFamily) -> (&'static str, &'static str) {
     match family {
-        FontFamily::Inter => "Inter",
-        FontFamily::Poppins => "Poppins",
-        FontFamily::Satoshi => "Satoshi",
-        FontFamily::Kalam => "Kalam",
-        FontFamily::Lora => "Lora",
-        FontFamily::BebasNeue => "BebasNeue",
-        FontFamily::OrelegaOne => "OrelegaOne",
+        FontFamily::Inter => ("Inter", "Inter"),
+        FontFamily::Poppins => ("Poppins", "Poppins"),
+        FontFamily::Satoshi => ("Satoshi", "Satoshi"),
+        FontFamily::Kalam => ("Kalam", "Kalam"),
+        FontFamily::Lora => ("Lora", "Lora"),
+        FontFamily::BebasNeue => ("BebasNeue", "Bebas Neue"),
+        FontFamily::OrelegaOne => ("OrelegaOne", "Orelega One"),
     }
 }
 
-fn preview_stage(palette: DesktopPalette, content: Div) -> Div {
+pub(super) fn preview_stage(palette: DesktopPalette, content: Div) -> Div {
     div()
         .w_full()
         .h(px(80.0))
@@ -67,26 +71,30 @@ fn preview_stage(palette: DesktopPalette, content: Div) -> Div {
         .child(content)
 }
 
+fn preview_layered(palette: DesktopPalette, drawing: ui::Canvas<()>, overlay: Div) -> Div {
+    preview_stage(
+        palette,
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(drawing.absolute().inset_0())
+            .child(overlay),
+    )
+}
+
 fn note_shadow(shadow: NoteShadow, mode: ThemeMode) -> Vec<BoxShadow> {
-    let alpha = if mode == ThemeMode::Dark { 0.42 } else { 0.16 };
-    let tint = ui::hsla(0.0, 0.0, 0.0, alpha);
-    let make = |ox: f32, oy: f32, blur: f32, spread: f32| {
-        vec![BoxShadow {
-            color: tint,
-            offset: point(px(ox), px(oy)),
-            blur_radius: px(blur),
-            spread_radius: px(spread),
-            inset: false,
-        }]
+    let token = match shadow {
+        NoteShadow::None => return Vec::new(),
+        NoteShadow::Box => "--affine-note-shadow-box",
+        NoteShadow::Sticker => "--affine-note-shadow-sticker",
+        NoteShadow::Paper => "--affine-note-shadow-paper",
+        NoteShadow::Float => "--affine-note-shadow-float",
+        NoteShadow::Film => "--affine-note-shadow-film",
     };
-    match shadow {
-        NoteShadow::None => Vec::new(),
-        NoteShadow::Box => make(0.0, 2.0, 6.0, 0.0),
-        NoteShadow::Sticker => make(2.0, 3.0, 0.0, 0.0),
-        NoteShadow::Paper => make(0.0, 1.0, 3.0, 0.0),
-        NoteShadow::Float => make(0.0, 6.0, 14.0, -2.0),
-        NoteShadow::Film => make(3.0, 4.0, 8.0, 1.0),
-    }
+    crate::theme_shadow(mode, token)
 }
 
 fn align_flex(mut el: Div, horizontal: TextAlign) -> Div {
@@ -99,36 +107,26 @@ fn align_flex(mut el: Div, horizontal: TextAlign) -> Div {
     el
 }
 
-fn paint_dashed_segment(
-    start: (f32, f32),
-    end: (f32, f32),
-    width: f32,
-    dash: f32,
-    gap: f32,
+fn paint_path(
+    pts: &[(f32, f32)],
+    closed: bool,
+    stroke: Option<f32>,
     color: Hsla,
-    window: &mut ui::Window,
+    w: &mut ui::Window,
 ) {
-    let dx = end.0 - start.0;
-    let dy = end.1 - start.1;
-    let len = dx.hypot(dy);
-    if len < 0.5 {
-        return;
+    let mut b = match stroke {
+        Some(width) => PathBuilder::stroke(px(width)),
+        None => PathBuilder::fill(),
+    };
+    b.move_to(point(px(pts[0].0), px(pts[0].1)));
+    for &(x, y) in &pts[1..] {
+        b.line_to(point(px(x), px(y)));
     }
-    let ux = dx / len;
-    let uy = dy / len;
-    let mut dist = 0.0;
-    while dist < len {
-        let seg_end = (dist + dash).min(len);
-        let mut b = PathBuilder::stroke(px(width));
-        b.move_to(point(px(start.0 + ux * dist), px(start.1 + uy * dist)));
-        b.line_to(point(
-            px(start.0 + ux * seg_end),
-            px(start.1 + uy * seg_end),
-        ));
-        if let Ok(path) = b.build() {
-            window.paint_path(path, color);
-        }
-        dist += dash + gap;
+    if closed {
+        b.close();
+    }
+    if let Ok(path) = b.build() {
+        w.paint_path(path, color);
     }
 }
 
@@ -143,25 +141,31 @@ fn paint_polyline(
     if pts.len() < 2 {
         return;
     }
-    if dashed {
-        for pair in pts.windows(2) {
-            paint_dashed_segment(pair[0], pair[1], width, 6.0, 4.0, color, window);
-        }
-        if closed && let (Some(&last), Some(&first)) = (pts.last(), pts.first()) {
-            paint_dashed_segment(last, first, width, 6.0, 4.0, color, window);
-        }
+    if !dashed {
+        paint_path(pts, closed, Some(width), color, window);
         return;
     }
-    let mut b = PathBuilder::stroke(px(width));
-    b.move_to(point(px(pts[0].0), px(pts[0].1)));
-    for &(x, y) in &pts[1..] {
-        b.line_to(point(px(x), px(y)));
+    let closing = closed.then(|| [pts[pts.len() - 1], pts[0]]);
+    for seg in pts.windows(2).map(|w| [w[0], w[1]]).chain(closing) {
+        let (dx, dy) = (seg[1].0 - seg[0].0, seg[1].1 - seg[0].1);
+        let len = dx.hypot(dy);
+        if len < 0.5 {
+            continue;
+        }
+        let (ux, uy, mut dist) = (dx / len, dy / len, 0.0);
+        while dist < len {
+            let end = (dist + 6.0).min(len);
+            let p0 = (seg[0].0 + ux * dist, seg[0].1 + uy * dist);
+            let p1 = (seg[0].0 + ux * end, seg[0].1 + uy * end);
+            paint_path(&[p0, p1], false, Some(width), color, window);
+            dist += 10.0;
+        }
     }
-    if closed {
-        b.close();
-    }
-    if let Ok(path) = b.build() {
-        window.paint_path(path, color);
+}
+
+fn paint_filled_polygon(pts: &[(f32, f32)], color: Hsla, window: &mut ui::Window) {
+    if pts.len() >= 3 {
+        paint_path(pts, true, None, color, window);
     }
 }
 
@@ -180,9 +184,9 @@ pub(super) fn note_preview(
     let card_text = if transparent {
         palette.text_primary
     } else if bg.l > 0.55 {
-        ui::hsla(0.0, 0.0, 0.12, 1.0)
+        crate::rgba_to_hsla(LIGHT_THEME.text_primary)
     } else {
-        ui::hsla(0.0, 0.0, 0.94, 1.0)
+        crate::rgba_to_hsla(DARK_THEME.text_primary)
     };
     let mut card = div()
         .w(px(196.0))
@@ -239,6 +243,23 @@ pub(super) fn note_preview(
     preview_stage(palette, card)
 }
 
+fn styled_label(
+    family: FontFamily,
+    size: f32,
+    weight: EdgelessFontWeight,
+    style: FontStyle,
+    color: Hsla,
+    text: &'static str,
+) -> Div {
+    div()
+        .font_family(font_family_spec(family).1)
+        .text_size(px(size))
+        .font_weight(ui_font_weight(weight))
+        .text_color(color)
+        .when(style == FontStyle::Italic, |el| el.italic())
+        .child(text)
+}
+
 pub(super) fn text_preview(
     text: &EdgelessTextProps,
     t: &EdgelessStrings,
@@ -246,15 +267,14 @@ pub(super) fn text_preview(
     palette: DesktopPalette,
 ) -> Div {
     let (fg, _) = resolve_color(&text.color, mode, palette.text_primary);
-    let mut sample = div()
-        .font_family(font_family_label(text.font_family))
-        .text_size(px(16.0))
-        .font_weight(ui_font_weight(text.font_weight))
-        .text_color(fg)
-        .child(t.preview_sample_text);
-    if text.font_style == FontStyle::Italic {
-        sample = sample.italic();
-    }
+    let sample = styled_label(
+        text.font_family,
+        16.0,
+        text.font_weight,
+        text.font_style,
+        fg,
+        t.preview_sample_text,
+    );
     let aligned = align_flex(div().w(px(240.0)).flex(), text.text_align).child(sample);
     preview_stage(
         palette,
@@ -270,7 +290,7 @@ pub(super) fn text_preview(
                 div()
                     .text_size(px(10.0))
                     .text_color(palette.text_secondary)
-                    .child(font_family_label(text.font_family)),
+                    .child(font_family_spec(text.font_family).0),
             ),
     )
 }
@@ -341,80 +361,6 @@ pub(super) fn pen_preview(brush: &BrushProps, mode: ThemeMode, palette: DesktopP
     preview_stage(palette, div().size_full().child(drawing))
 }
 
-pub(super) fn mindmap_preview(mindmap: &MindmapProps, palette: DesktopPalette) -> Div {
-    let accent = match mindmap.style {
-        MindmapStyle::One => ui::hsla(0.57, 0.85, 0.58, 1.0),
-        MindmapStyle::Two => ui::hsla(0.36, 0.58, 0.48, 1.0),
-        MindmapStyle::Three => ui::hsla(0.75, 0.68, 0.60, 1.0),
-        MindmapStyle::Four => ui::hsla(0.08, 0.90, 0.58, 1.0),
-    };
-    let layout = mindmap.layout_type;
-    let node_bg = palette.bg_surface;
-    let drawing = canvas(
-        |_, _, _| {},
-        move |bounds, (), window, _| {
-            let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
-            let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
-            let (root_x, branches): (f32, &[(f32, f32)]) = match layout {
-                MindmapLayoutType::Right => (
-                    cx - 56.0,
-                    &[
-                        (cx + 46.0, cy - 20.0),
-                        (cx + 46.0, cy),
-                        (cx + 46.0, cy + 20.0),
-                    ],
-                ),
-                MindmapLayoutType::Left => (
-                    cx + 56.0,
-                    &[
-                        (cx - 46.0, cy - 20.0),
-                        (cx - 46.0, cy),
-                        (cx - 46.0, cy + 20.0),
-                    ],
-                ),
-                MindmapLayoutType::Balance => (
-                    cx,
-                    &[
-                        (cx - 66.0, cy - 12.0),
-                        (cx + 66.0, cy - 12.0),
-                        (cx + 66.0, cy + 14.0),
-                    ],
-                ),
-            };
-            for &(bx, by) in branches {
-                let mid = (root_x + bx) * 0.5;
-                let mut b = PathBuilder::stroke(px(1.75));
-                b.move_to(point(px(root_x), px(cy)));
-                b.cubic_bezier_to(
-                    point(px(bx), px(by)),
-                    point(px(mid), px(cy)),
-                    point(px(mid), px(by)),
-                );
-                if let Ok(path) = b.build() {
-                    window.paint_path(path, accent);
-                }
-                let pill = ui::Bounds::from_corners(
-                    point(px(bx - 16.0), px(by - 6.0)),
-                    point(px(bx + 16.0), px(by + 6.0)),
-                );
-                window.paint_quad(
-                    ui::fill(pill, node_bg)
-                        .corner_radii(px(4.0))
-                        .border_widths(px(1.5))
-                        .border_color(accent),
-                );
-            }
-            let root = ui::Bounds::from_corners(
-                point(px(root_x - 22.0), px(cy - 9.0)),
-                point(px(root_x + 22.0), px(cy + 9.0)),
-            );
-            window.paint_quad(ui::fill(root, accent).corner_radii(px(5.0)));
-        },
-    )
-    .size_full();
-    preview_stage(palette, div().size_full().child(drawing))
-}
-
 fn shape_polygon(preset: ShapePreset, x: f32, y: f32, w: f32, h: f32) -> Vec<(f32, f32)> {
     match preset {
         ShapePreset::Rect => vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)],
@@ -438,33 +384,51 @@ fn shape_polygon(preset: ShapePreset, x: f32, y: f32, w: f32, h: f32) -> Vec<(f3
                 .collect()
         }
         ShapePreset::RoundedRect => {
+            use std::f32::consts::{FRAC_PI_2, PI};
             let r = 10.0_f32.min(w * 0.25).min(h * 0.35);
-            let mut pts = Vec::with_capacity(16);
             let corners = [
-                (x + w - r, y + r, -std::f32::consts::FRAC_PI_2, 0.0),
-                (x + w - r, y + h - r, 0.0, std::f32::consts::FRAC_PI_2),
-                (
-                    x + r,
-                    y + h - r,
-                    std::f32::consts::FRAC_PI_2,
-                    std::f32::consts::PI,
-                ),
-                (
-                    x + r,
-                    y + r,
-                    std::f32::consts::PI,
-                    1.5 * std::f32::consts::PI,
-                ),
+                (x + w - r, y + r, -FRAC_PI_2, 0.0),
+                (x + w - r, y + h - r, 0.0, FRAC_PI_2),
+                (x + r, y + h - r, FRAC_PI_2, PI),
+                (x + r, y + r, PI, 1.5 * PI),
             ];
-            for (cx, cy, a0, a1) in corners {
-                for step in 0..=3 {
-                    let a = a0 + (a1 - a0) * (step as f32 / 3.0);
-                    pts.push((cx + r * a.cos(), cy + r * a.sin()));
-                }
-            }
-            pts
+            corners
+                .into_iter()
+                .flat_map(|(cx, cy, a0, a1)| {
+                    (0..=3).map(move |s| {
+                        let a = a0 + (a1 - a0) * (s as f32 / 3.0);
+                        (cx + r * a.cos(), cy + r * a.sin())
+                    })
+                })
+                .collect()
         }
     }
+}
+
+fn paint_rough_overlay(
+    pts: &[(f32, f32)],
+    closed: bool,
+    width: f32,
+    dashed: bool,
+    color: Hsla,
+    window: &mut ui::Window,
+) {
+    let jitter: Vec<_> = pts
+        .iter()
+        .enumerate()
+        .map(|(i, &(x, y))| {
+            let d = if i % 2 == 0 { 1.3 } else { -1.2 };
+            (x + if closed { d } else { 0.0 }, y - d * 0.9)
+        })
+        .collect();
+    paint_polyline(
+        &jitter,
+        closed,
+        (width * 0.7).max(1.0),
+        dashed,
+        color.opacity(0.68),
+        window,
+    );
 }
 
 pub(super) fn shape_preview(
@@ -491,52 +455,28 @@ pub(super) fn shape_preview(
             let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
             let (w, h) = (128.0_f32, 54.0_f32);
             let pts = shape_polygon(preset, cx - w * 0.5, cy - h * 0.5, w, h);
-            if !fill_transparent && pts.len() >= 3 {
-                let mut fb = PathBuilder::fill();
-                fb.move_to(point(px(pts[0].0), px(pts[0].1)));
-                for &(x, y) in &pts[1..] {
-                    fb.line_to(point(px(x), px(y)));
-                }
-                fb.close();
-                if let Ok(path) = fb.build() {
-                    window.paint_path(path, fill_color);
-                }
+            if !fill_transparent {
+                paint_filled_polygon(&pts, fill_color, window);
             }
             if stroke_style != StrokeStyle::None && !stroke_transparent {
                 let dashed = stroke_style == StrokeStyle::Dash;
                 paint_polyline(&pts, true, stroke_w, dashed, stroke_color, window);
                 if scribbled {
-                    let jitter: Vec<(f32, f32)> = pts
-                        .iter()
-                        .enumerate()
-                        .map(|(i, &(x, y))| {
-                            let d = if i % 2 == 0 { 1.4 } else { -1.2 };
-                            (x + d, y - d * 0.8)
-                        })
-                        .collect();
-                    paint_polyline(
-                        &jitter,
-                        true,
-                        (stroke_w * 0.7).max(1.0),
-                        dashed,
-                        stroke_color.opacity(0.7),
-                        window,
-                    );
+                    paint_rough_overlay(&pts, true, stroke_w, dashed, stroke_color, window);
                 }
             }
         },
-    )
-    .absolute()
-    .inset_0();
+    );
 
     let preview_size = (shape.font_size as f32 * 0.65).clamp(11.0, 22.0);
-    let label = div()
-        .font_family(font_family_label(shape.font_family))
-        .text_size(px(preview_size))
-        .font_weight(ui_font_weight(shape.font_weight))
-        .text_color(text_color)
-        .when(shape.font_style == FontStyle::Italic, |el| el.italic())
-        .child("Aa");
+    let label = styled_label(
+        shape.font_family,
+        preview_size,
+        shape.font_weight,
+        shape.font_style,
+        text_color,
+        "Aa",
+    );
     let text_box = align_flex(
         div()
             .w(px(110.0))
@@ -547,18 +487,7 @@ pub(super) fn shape_preview(
         shape.text_align,
     )
     .child(label);
-
-    preview_stage(
-        palette,
-        div()
-            .size_full()
-            .relative()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(drawing)
-            .child(text_box),
-    )
+    preview_layered(palette, drawing, text_box)
 }
 
 fn paint_endpoint(
@@ -568,76 +497,43 @@ fn paint_endpoint(
     color: Hsla,
     window: &mut ui::Window,
 ) {
-    let (dx, dy) = dir;
-    let len = dx.hypot(dy).max(0.001);
-    let ux = dx / len;
-    let uy = dy / len;
-    let px_v = -uy;
-    let py_v = ux;
-    let size = 7.0;
+    let len = dir.0.hypot(dir.1).max(0.001);
+    let (ux, uy) = (dir.0 / len, dir.1 / len);
+    let (px_v, py_v) = (-uy, ux);
+    let wing = |sign: f32| {
+        (
+            tip.0 - ux * 7.0 + px_v * 4.5 * sign,
+            tip.1 - uy * 7.0 + py_v * 4.5 * sign,
+        )
+    };
     match style {
         PointStyle::None => {}
         PointStyle::Arrow => {
-            let a = (
-                tip.0 - ux * size + px_v * 4.5,
-                tip.1 - uy * size + py_v * 4.5,
+            paint_polyline(
+                &[wing(1.0), tip, wing(-1.0)],
+                false,
+                2.0,
+                false,
+                color,
+                window,
             );
-            let b = (
-                tip.0 - ux * size - px_v * 4.5,
-                tip.1 - uy * size - py_v * 4.5,
-            );
-            paint_polyline(&[a, tip, b], false, 2.0, false, color, window);
         }
-        PointStyle::Triangle => {
-            let a = (
-                tip.0 - ux * size + px_v * 4.5,
-                tip.1 - uy * size + py_v * 4.5,
-            );
-            let b = (
-                tip.0 - ux * size - px_v * 4.5,
-                tip.1 - uy * size - py_v * 4.5,
-            );
-            let mut fb = PathBuilder::fill();
-            fb.move_to(point(px(tip.0), px(tip.1)));
-            fb.line_to(point(px(a.0), px(a.1)));
-            fb.line_to(point(px(b.0), px(b.1)));
-            fb.close();
-            if let Ok(path) = fb.build() {
-                window.paint_path(path, color);
-            }
-        }
+        PointStyle::Triangle => paint_filled_polygon(&[tip, wing(1.0), wing(-1.0)], color, window),
         PointStyle::Circle => {
-            let r = 4.0;
             let pts: Vec<(f32, f32)> = (0..12)
                 .map(|i| {
                     let a = (i as f32 / 12.0) * std::f32::consts::TAU;
-                    (tip.0 + r * a.cos(), tip.1 + r * a.sin())
+                    (tip.0 + 4.0 * a.cos(), tip.1 + 4.0 * a.sin())
                 })
                 .collect();
-            let mut fb = PathBuilder::fill();
-            fb.move_to(point(px(pts[0].0), px(pts[0].1)));
-            for &(x, y) in &pts[1..] {
-                fb.line_to(point(px(x), px(y)));
-            }
-            fb.close();
-            if let Ok(path) = fb.build() {
-                window.paint_path(path, color);
-            }
+            paint_filled_polygon(&pts, color, window);
         }
         PointStyle::Diamond => {
             let mid = (tip.0 - ux * 5.0, tip.1 - uy * 5.0);
             let back = (tip.0 - ux * 10.0, tip.1 - uy * 10.0);
             let left = (mid.0 + px_v * 4.5, mid.1 + py_v * 4.5);
             let right = (mid.0 - px_v * 4.5, mid.1 - py_v * 4.5);
-            let mut fb = PathBuilder::fill();
-            fb.move_to(point(px(tip.0), px(tip.1)));
-            fb.line_to(point(px(left.0), px(left.1)));
-            fb.line_to(point(px(back.0), px(back.1)));
-            fb.line_to(point(px(right.0), px(right.1)));
-            fb.close();
-            if let Ok(path) = fb.build() {
-                window.paint_path(path, color);
-            }
+            paint_filled_polygon(&[tip, left, back, right], color, window);
         }
     }
 }
@@ -652,10 +548,12 @@ pub(super) fn connector_preview(
     let (label_color, _) = resolve_color(&conn.label_style.color, mode, palette.text_primary);
     let width = (conn.stroke_width.get() as f32 * 0.5).clamp(1.5, 5.0);
     let dashed = conn.stroke_style == StrokeStyle::Dash;
-    let rough = conn.rough;
-    let conn_mode = conn.mode;
-    let front = conn.front_endpoint_style;
-    let rear = conn.rear_endpoint_style;
+    let (rough, conn_mode, front, rear) = (
+        conn.rough,
+        conn.mode,
+        conn.front_endpoint_style,
+        conn.rear_endpoint_style,
+    );
 
     let drawing = canvas(
         |_, _, _| {},
@@ -663,71 +561,59 @@ pub(super) fn connector_preview(
             let x0 = f32::from(bounds.origin.x) + 44.0;
             let x1 = f32::from(bounds.origin.x) + f32::from(bounds.size.width) - 44.0;
             let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
-            let y0 = cy + 14.0;
-            let y1 = cy - 14.0;
+            let (y0, y1) = (cy + 14.0, cy - 14.0);
             let pts: Vec<(f32, f32)> = match conn_mode {
                 ConnectorMode::Straight => vec![(x0, y0), (x1, y1)],
                 ConnectorMode::Orthogonal => {
                     let xm = (x0 + x1) * 0.5;
                     vec![(x0, y0), (xm, y0), (xm, y1), (x1, y1)]
                 }
-                ConnectorMode::Curve => (0..=16)
-                    .map(|i| {
-                        let s = i as f32 / 16.0;
+                ConnectorMode::Curve => {
+                    let (c1x, c2x) = (x0 + (x1 - x0) * 0.45, x0 + (x1 - x0) * 0.55);
+                    let bez = |a: f32, b: f32, c: f32, d: f32, s: f32| {
                         let u = 1.0 - s;
-                        let c1x = x0 + (x1 - x0) * 0.45;
-                        let c2x = x0 + (x1 - x0) * 0.55;
-                        let px_i = u * u * u * x0
-                            + 3.0 * u * u * s * c1x
-                            + 3.0 * u * s * s * c2x
-                            + s * s * s * x1;
-                        let py_i = u * u * u * y0
-                            + 3.0 * u * u * s * y0
-                            + 3.0 * u * s * s * y1
-                            + s * s * s * y1;
-                        (px_i, py_i)
-                    })
-                    .collect(),
+                        u * u * u * a + 3.0 * u * u * s * b + 3.0 * u * s * s * c + s * s * s * d
+                    };
+                    (0..=16)
+                        .map(|i| {
+                            let s = i as f32 / 16.0;
+                            (bez(x0, c1x, c2x, x1, s), bez(y0, y0, y1, y1, s))
+                        })
+                        .collect()
+                }
             };
             paint_polyline(&pts, false, width, dashed, stroke_color, window);
             if rough {
-                let jitter: Vec<(f32, f32)> = pts
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &(x, y))| (x, y + if i % 2 == 0 { 1.3 } else { -1.3 }))
-                    .collect();
-                paint_polyline(
-                    &jitter,
-                    false,
-                    (width * 0.7).max(1.0),
-                    dashed,
-                    stroke_color.opacity(0.65),
-                    window,
-                );
+                paint_rough_overlay(&pts, false, width, dashed, stroke_color, window);
             }
-            if pts.len() >= 2 {
-                let start_dir = (pts[0].0 - pts[1].0, pts[0].1 - pts[1].1);
-                let n = pts.len();
-                let end_dir = (pts[n - 1].0 - pts[n - 2].0, pts[n - 1].1 - pts[n - 2].1);
-                paint_endpoint(pts[0], start_dir, front, stroke_color, window);
-                paint_endpoint(pts[n - 1], end_dir, rear, stroke_color, window);
+            if let (Some(&p0), Some(&p1), Some(&pn1), Some(&pn2)) = (
+                pts.first(),
+                pts.get(1),
+                pts.last(),
+                pts.len().checked_sub(2).and_then(|i| pts.get(i)),
+            ) {
+                for (tip, prev, style) in [(p0, p1, front), (pn1, pn2, rear)] {
+                    paint_endpoint(
+                        tip,
+                        (tip.0 - prev.0, tip.1 - prev.1),
+                        style,
+                        stroke_color,
+                        window,
+                    );
+                }
             }
         },
-    )
-    .absolute()
-    .inset_0();
+    );
 
     let size_ratio = ((conn.label_style.font_size as f32 - 16.0) / 48.0).clamp(0.0, 1.0);
-    let preview_size = 10.0 + size_ratio * 8.0;
-    let label = div()
-        .font_family(font_family_label(conn.label_style.font_family))
-        .text_size(px(preview_size))
-        .font_weight(ui_font_weight(conn.label_style.font_weight))
-        .text_color(label_color)
-        .when(conn.label_style.font_style == FontStyle::Italic, |el| {
-            el.italic()
-        })
-        .child(t.connector_label);
+    let label = styled_label(
+        conn.label_style.font_family,
+        10.0 + size_ratio * 8.0,
+        conn.label_style.font_weight,
+        conn.label_style.font_style,
+        label_color,
+        t.connector_label,
+    );
     let badge = align_flex(
         div()
             .w(px(112.0))
@@ -742,16 +628,5 @@ pub(super) fn connector_preview(
         conn.label_style.text_align,
     )
     .child(label);
-
-    preview_stage(
-        palette,
-        div()
-            .size_full()
-            .relative()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(drawing)
-            .child(badge),
-    )
+    preview_layered(palette, drawing, badge)
 }

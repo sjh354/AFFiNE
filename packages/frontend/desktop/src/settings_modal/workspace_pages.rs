@@ -623,7 +623,7 @@ pub(super) fn confirm_delete_or_leave(
                                     }
                                 }
                                 Err(err) => {
-                                    view.state.store.record_archive_error(err.to_string());
+                                    view.state.store.record_archive_error(format!("{err:#}"));
                                     cx.notify();
                                 }
                             });

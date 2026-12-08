@@ -3,7 +3,6 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use blocksuite_editor::block_flow::civil_from_days;
 use ui::prelude::FluentBuilder as _;
 use ui::{
     App, Div, ElementId, Entity, EntityId, FocusHandle, FontWeight, Hsla, InteractiveElement,
@@ -23,12 +22,12 @@ use crate::{
     cloud::view::action_button,
     confirm_modal::ConfirmFocus,
     doc_store::{ArchivedWorkspace, WorkspaceArchivePort},
+    views_extra::LocalZone,
     workbench::DesktopShellView,
 };
 
 const PREFIX: &str = "desktop.settings.backup";
 const PAGE_SIZE: usize = 6;
-const DAY_MS: i64 = 86_400_000;
 
 #[derive(Default)]
 pub(super) struct BackupPanelState {
@@ -47,11 +46,15 @@ pub(super) struct BackupPanelState {
     list_request: u64,
     mutation_request: u64,
     visit: Option<WeakEntity<super::billing_page::BillingVisit>>,
+    local_zone: Option<LocalZone>,
 }
 
 impl BackupPanelState {
     pub(super) fn keyed(window: &mut Window, app: &mut App) -> Entity<Self> {
-        window.use_keyed_state("desktop.settings.backup.state", app, |_, _| Self::default())
+        window.use_keyed_state("desktop.settings.backup.state", app, |_, _| Self {
+            local_zone: Some(LocalZone::system()),
+            ..Self::default()
+        })
     }
 
     fn is_busy(&self) -> bool {
@@ -148,9 +151,12 @@ pub(super) fn is_visible(shell: &Entity<DesktopShellView>, app: &App) -> bool {
         && archive_port(shell, app).is_some()
 }
 
-fn format_day(ms: i64) -> String {
-    let (y, m, d) = civil_from_days(ms.div_euclid(DAY_MS));
-    format!("{y:04}-{m:02}-{d:02}")
+fn format_archived_at(ms: i64, zone: Option<&LocalZone>) -> String {
+    BackupStrings::format_archived_at_with_offset(ms, zone.map_or(0, |z| z.offset_minutes(ms)))
+}
+
+fn sanitize_archive_error(raw: &str) -> String {
+    BackupStrings::sanitize_error(raw)
 }
 
 pub(super) fn display_name(item: &ArchivedWorkspace, b: &BackupStrings) -> String {
@@ -239,6 +245,7 @@ fn reload(
             *panel = BackupPanelState {
                 shell_id: Some(shell_id),
                 visit: panel.visit.clone(),
+                local_zone: panel.local_zone.take(),
                 list_request: panel.list_request,
                 mutation_request: panel.mutation_request.wrapping_add(1),
                 ..Default::default()
@@ -272,8 +279,8 @@ fn reload(
                             panel.clamp_page();
                         }
                         Err(err) => {
-                            panel.list_error =
-                                Some(b.list_failed.replace("{reason}", &err.to_string()))
+                            let reason = sanitize_archive_error(&format!("{err:#}"));
+                            panel.list_error = Some(b.list_failed.replace("{reason}", &reason));
                         }
                     }
                     cx.notify();
@@ -367,7 +374,8 @@ fn finish_mutation(
                 } else {
                     m.b.restore_failed
                 };
-                panel.action_error = Some(tpl.replace("{reason}", &err.to_string()));
+                let reason = sanitize_archive_error(&format!("{err:#}"));
+                panel.action_error = Some(tpl.replace("{reason}", &reason));
             }
         }
         cx.notify();
@@ -591,14 +599,25 @@ impl SettingsModal {
                 );
                 return vec![section(Some(b.section_title), rows, palette)];
             }
-            let start = (panel.page * PAGE_SIZE).min(panel.items.len());
-            let end = (start + PAGE_SIZE).min(panel.items.len());
+            let (start, end) = (
+                (panel.page * PAGE_SIZE).min(panel.items.len()),
+                ((panel.page + 1) * PAGE_SIZE).min(panel.items.len()),
+            );
+            let items = panel.items[start..end]
+                .iter()
+                .map(|item| {
+                    (
+                        item.clone(),
+                        format_archived_at(item.archived_at_ms, panel.local_zone.as_ref()),
+                    )
+                })
+                .collect::<Vec<_>>();
             (
                 panel.restoring_id.clone(),
                 panel.deleting_id.clone(),
                 panel.page,
                 panel.items.len(),
-                panel.items[start..end].to_vec(),
+                items,
             )
         };
         let mut ui = ButtonUi {
@@ -607,7 +626,7 @@ impl SettingsModal {
             window,
             app,
         };
-        for (index, item) in page_items.into_iter().enumerate() {
+        for (index, (item, formatted_date)) in page_items.into_iter().enumerate() {
             let title = display_name(&item, b);
             let avatar_id = item
                 .original_workspace_id
@@ -616,9 +635,7 @@ impl SettingsModal {
             let avatar =
                 workspace_avatar_for_id(avatar_id, &title, None, ui.app).render(32.0, 4.0, palette);
             let docs = b.doc_count.replace("{n}", &item.doc_count.to_string());
-            let date = b
-                .archived_on
-                .replace("{date}", &format_day(item.archived_at_ms));
+            let date = b.archived_on.replace("{date}", &formatted_date);
             let subtitle = format!("{date} · {docs} · {}", item.formatted_size());
             let r_label = if restoring_id.as_deref() == Some(item.archive_id.as_str()) {
                 b.restoring

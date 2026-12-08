@@ -111,7 +111,7 @@ pub(super) fn edgeless_section(
         &weak, defaults, &baseline, t, mode, stacked, palette, stops, window, app,
     );
     let mindmap_card = build_mindmap_card(
-        &weak, defaults, &baseline, t, stacked, palette, stops, window, app,
+        &weak, defaults, &baseline, t, mode, stacked, palette, stops, window, app,
     );
     let shapes_card = build_shapes_card(
         &weak, defaults, &baseline, t, mode, stacked, palette, stops, window, app,
@@ -583,6 +583,7 @@ fn build_mindmap_card(
     defaults: &EdgelessDefaults,
     baseline: &EdgelessDefaults,
     t: &EdgelessStrings,
+    mode: ThemeMode,
     stacked: bool,
     palette: DesktopPalette,
     stops: &mut FocusStops,
@@ -658,6 +659,6 @@ fn build_mindmap_card(
             palette,
         ),
     ];
-    let preview = mindmap_preview(&defaults.mindmap, palette);
+    let preview = mindmap_preview(&defaults.mindmap, mode, palette);
     group_card(t.mindmap_title, reset_btn, preview, rows, palette)
 }

@@ -886,6 +886,95 @@ mod cases {
         });
     }
 
+    #[test]
+    fn mindmap_preview_styles_match_v027_palettes_connectors_and_theme_flip() {
+        use crate::{
+            palette_for,
+            settings_modal::editor_page::{
+                edgeless_mindmap_preview::{NodeRenderKind, mindmap_style_spec},
+                edgeless_preview::font_family_spec,
+            },
+        };
+
+        let light = palette_for(ThemeMode::Light);
+        let dark = palette_for(ThemeMode::Dark);
+
+        // Style 1: 6-color curved branches, outlined cards with #53b2ef root border.
+        let s1 = mindmap_style_spec(MindmapStyle::One, ThemeMode::Light, light);
+        assert_eq!(s1.connector_mode, ConnectorMode::Curve);
+        assert_eq!(s1.node_kind, NodeRenderKind::Outlined);
+        assert!(!s1.color_by_depth);
+        assert!(s1.root_border.is_some());
+        assert_ne!(s1.branch_colors[0], s1.branch_colors[1]);
+        assert_ne!(s1.branch_colors[2], s1.branch_colors[5]);
+
+        // Style 2: Orthogonal ink connectors + neo-brutalist filled cards (Yellow root, Blue/Teal/Yellow depths) with ink border & shadow.
+        let s2_light = mindmap_style_spec(MindmapStyle::Two, ThemeMode::Light, light);
+        let s2_dark = mindmap_style_spec(MindmapStyle::Two, ThemeMode::Dark, dark);
+        assert_eq!(s2_light.connector_mode, ConnectorMode::Orthogonal);
+        assert_eq!(s2_dark.connector_mode, ConnectorMode::Orthogonal);
+        assert_eq!(s2_light.node_kind, NodeRenderKind::BrutalistCard);
+        assert!(s2_light.color_by_depth);
+        assert!(s2_light.ink.l < 0.1 && s2_dark.ink.l > 0.9);
+        assert_eq!(s2_light.root_border, Some(s2_light.ink));
+        assert_eq!(s2_dark.root_border, Some(s2_dark.ink));
+        assert_eq!(s2_light.root_fill, s2_light.depth_colors[2]);
+        assert_ne!(s2_light.depth_colors[0], s2_light.depth_colors[1]);
+        assert_ne!(s2_light.depth_colors[1], s2_light.depth_colors[2]);
+        assert!(
+            s2_light.shadow_color == Some(s2_light.ink)
+                && s2_dark.shadow_color == Some(s2_dark.ink)
+        );
+
+        // Style 3: Curved depth hierarchy [Yellow, Green, #5cc7ba]; root filled Yellow with no border,
+        // L1 connector & L1 border share depth_colors[0] (Yellow), L2 shares depth_colors[1] (Green).
+        let s3 = mindmap_style_spec(MindmapStyle::Three, ThemeMode::Light, light);
+        assert_eq!(s3.connector_mode, ConnectorMode::Curve);
+        assert_eq!(s3.node_kind, NodeRenderKind::Outlined);
+        assert!(s3.color_by_depth);
+        assert_eq!(s3.root_fill, s3.depth_colors[0]);
+        assert_eq!(s3.root_border, None);
+        assert_eq!(s2_light.root_fill, s3.root_fill);
+        assert_ne!(s3.depth_colors[0], s3.depth_colors[1]);
+        assert_ne!(s3.depth_colors[1], s3.depth_colors[2]);
+        assert_ne!(s3.depth_colors[0], s3.depth_colors[2]);
+
+        // Style 4: 6-color curved branches + borderless transparent hand-lettered nodes.
+        let s4 = mindmap_style_spec(MindmapStyle::Four, ThemeMode::Light, light);
+        assert_eq!(s4.connector_mode, ConnectorMode::Curve);
+        assert_eq!(s4.node_kind, NodeRenderKind::HandLettered);
+        assert!(!s4.color_by_depth);
+        assert_eq!(s4.root_fill.a, 0.0);
+        assert_eq!(s4.root_border, None);
+        assert_eq!(s4.node_surface.a, 0.0);
+        assert_ne!(s4.branch_colors[5], s1.branch_colors[5]);
+
+        // Font family OpenType names map spaced faces while keeping compact UI labels.
+        assert_eq!(
+            font_family_spec(FontFamily::BebasNeue),
+            ("BebasNeue", "Bebas Neue")
+        );
+        assert_eq!(
+            font_family_spec(FontFamily::OrelegaOne),
+            ("OrelegaOne", "Orelega One")
+        );
+        assert_eq!(
+            font_family_spec(FontFamily::Satoshi),
+            ("Satoshi", "Satoshi")
+        );
+
+        // Zero bare `ui::hsla(` calls remain in preview modules.
+        for (name, src) in [
+            ("edgeless_preview.rs", include_str!("edgeless_preview.rs")),
+            (
+                "edgeless_mindmap_preview.rs",
+                include_str!("edgeless_mindmap_preview.rs"),
+            ),
+        ] {
+            assert!(!src.contains("ui::hsla("), "bare ui::hsla in {name}");
+        }
+    }
+
     #[cfg(not(target_family = "wasm"))]
     #[test]
     #[ignore]

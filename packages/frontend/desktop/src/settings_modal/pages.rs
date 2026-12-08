@@ -269,7 +269,10 @@ impl SettingsModal {
             let mut sections = self.workspace_preference_sections(stacked, stops, window, app);
             if let Some(reason) = self.shell.read(app).state().store.last_archive_error() {
                 let b = backup_strings(&self.shell.read(app).state().display_language);
-                let msg = b.archive_failed.replace("{reason}", &reason);
+                let msg = b.archive_failed.replace(
+                    "{reason}",
+                    &super::i18n::BackupStrings::sanitize_error(&reason),
+                );
                 let banner = section(
                     None,
                     [div()
