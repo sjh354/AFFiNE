@@ -445,7 +445,9 @@ impl SettingsModal {
         .items_center()
         .justify_between()
         .gap(px(12.0))
-        .p(px(10.0))
+        .mx(px(-8.0))
+        .px(px(8.0))
+        .py(px(10.0))
         .rounded(px(8.0))
         .child(
             div()
@@ -542,7 +544,9 @@ impl SettingsModal {
                 .items_center()
                 .justify_between()
                 .gap(px(12.0))
-                .p(px(10.0))
+                .mx(px(-8.0))
+                .px(px(8.0))
+                .py(px(10.0))
                 .rounded(px(8.0))
                 .child(stop.probe())
                 .child(

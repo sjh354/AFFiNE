@@ -253,6 +253,7 @@ impl SettingsModal {
             .flex()
             .flex_col()
             .gap(px(24.0))
+            .pb(px(32.0))
             .child(header)
             .children(sections)
     }

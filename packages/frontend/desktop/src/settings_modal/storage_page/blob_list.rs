@@ -117,6 +117,9 @@ impl SettingsModal {
         let mut rows: Vec<Div> = Vec::new();
         let header = if selected == 0 {
             div()
+                .text_size(px(14.0))
+                .line_height(px(22.0))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(palette.text_secondary)
                 .child(format!("{} ({count})", t.unused_blobs))
         } else {
@@ -163,10 +166,13 @@ impl SettingsModal {
                 .child(if deleting { t.deleting } else { t.delete }),
             )
         };
-        // A blocked list has no count to show.
-        if list_blocker.is_none() {
+        // A blocked list has no count to show, so keep the plain section title there only.
+        let section_title = if list_blocker.is_none() {
             rows.push(header.min_h(px(28.0)));
-        }
+            None
+        } else {
+            Some(t.unused_blobs)
+        };
 
         if let Some(reason) = list_blocker {
             rows.push(
@@ -236,7 +242,7 @@ impl SettingsModal {
                     .child(self.blob_note(text, failed)),
             );
         }
-        Some(section(Some(t.unused_blobs), rows, palette))
+        Some(section(section_title, rows, palette))
     }
 
     fn blob_note(&self, text: impl Into<SharedString>, failed: bool) -> Div {
