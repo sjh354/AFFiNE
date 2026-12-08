@@ -33,8 +33,6 @@ fn shape_json(radius: f64) -> Value {
         "fontWeight": "400",
         "fontStyle": "normal",
         "textAlign": "center",
-        "textHorizontalAlign": null,
-        "textVerticalAlign": null,
         "roughness": 1.4,
     })
 }
@@ -120,7 +118,7 @@ fn serde_round_trip_and_bad_fields_fall_back() {
         custom
     );
 
-    let cases: [(&str, Value, fn(&EdgelessDefaults) -> bool); 7] = [
+    let cases: [(&str, Value, fn(&EdgelessDefaults) -> bool); 8] = [
         ("empty object", json!({}), |d| {
             *d == EdgelessDefaults::default()
         }),
@@ -162,6 +160,21 @@ fn serde_round_trip_and_bad_fields_fall_back() {
             |d| {
                 d.mindmap.layout_type == MindmapLayoutType::Left
                     && d.mindmap.style == MindmapStyle::Four
+            },
+        ),
+        (
+            "optional shape text aligns patch in while omitted or null radius keeps roundedRect default",
+            json!({
+                "shape:roundedRect": {
+                    "radius": null,
+                    "textHorizontalAlign": "left",
+                    "textVerticalAlign": "bottom"
+                }
+            }),
+            |d| {
+                d.shape_rounded_rect.radius == 0.1
+                    && d.shape_rounded_rect.text_horizontal_align == Some(TextAlign::Left)
+                    && d.shape_rounded_rect.text_vertical_align == Some(TextVerticalAlign::Bottom)
             },
         ),
     ];

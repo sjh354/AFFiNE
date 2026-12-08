@@ -351,7 +351,7 @@ impl Contour {
     }
 }
 
-pub(super) fn parse_css_font_stack(raw: &str) -> (String, Vec<String>) {
+pub(crate) fn parse_css_font_stack(raw: &str) -> (String, Vec<String>) {
     let stripped = raw.trim().trim_start_matches("blocksuite:surface:");
     let mut families: Vec<String> = stripped
         .split(',')

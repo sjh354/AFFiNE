@@ -73,6 +73,7 @@ pub struct DesktopEditorHost {
     syncing: bool,
     editor_font: EditorFontPreferences,
     hide_code_line_numbers: bool,
+    edgeless_defaults: blocksuite_editor::edgeless::EdgelessDefaults,
     stage: Option<presentation::Stage>,
     pub(super) today: Option<affine_client::domain::CivilDate>,
     pub(super) last_state_today: Option<affine_client::domain::CivilDate>,
@@ -375,6 +376,7 @@ impl DesktopEditorHost {
         let fullscreen_callback = fullscreen_changed.clone();
         let font = self.editor_font;
         let show_code_line_numbers = !self.hide_code_line_numbers;
+        let edgeless_defaults = self.edgeless_defaults.clone();
         let (view_rev, view_sv) = entity.update(cx, |view, cx| {
             view.set_block_link_origin(origin);
             view.set_web_desktop_link_mode(cfg!(target_arch = "wasm32"));
@@ -382,6 +384,7 @@ impl DesktopEditorHost {
             view.set_editor_font_style(font.style, cx);
             view.set_editor_font_size(f32::from(font.size()), cx);
             view.set_default_code_line_numbers(show_code_line_numbers, cx);
+            view.set_edgeless_defaults(edgeless_defaults, cx);
             if pane_id.is_some() {
                 view.set_on_presentation_fullscreen_change(move |_| fullscreen_callback.set(true));
             }

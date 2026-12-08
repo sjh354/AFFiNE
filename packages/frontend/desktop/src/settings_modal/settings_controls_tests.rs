@@ -896,7 +896,7 @@ mod cases {
         session.click("desktop.settings.editor.display_bi_directional_link");
 
         session.shell(|view, _, cx| {
-            let s = view.state.editor_settings;
+            let s = &view.state.editor_settings;
             assert!(s.auto_title_new_doc);
             assert_eq!(
                 s.new_doc_date_title_format,

@@ -411,7 +411,9 @@ pub struct ShapeProps {
     pub font_weight: FontWeight,
     pub font_style: FontStyle,
     pub text_align: TextAlign,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub text_horizontal_align: Option<TextAlign>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub text_vertical_align: Option<TextVerticalAlign>,
     pub roughness: f64,
 }
@@ -598,6 +600,77 @@ impl<'de> Deserialize<'de> for EdgelessDefaults {
         let value = Value::deserialize(deserializer)?;
         Ok(Self::default().patched(&value))
     }
+}
+
+/// Extract container-level typography and alignment for an `affine:edgeless-text` block.
+pub(crate) fn edgeless_text_container_style(
+    node: &blocksuite_playground_doc::read::BlockNode,
+) -> crate::block_flow::ContainerTextStyle {
+    let font_family = node
+        .props
+        .get("prop:fontFamily")
+        .and_then(Value::as_str)
+        .filter(|raw| !raw.trim().is_empty())
+        .map(|raw| crate::surface::parse_css_font_stack(raw).0);
+    let font_weight = node.props.get("prop:fontWeight").and_then(|value| {
+        value
+            .as_str()
+            .and_then(|raw| raw.trim().parse::<f32>().ok())
+            .or_else(|| value.as_f64().map(|n| n as f32))
+            .filter(|w| w.is_finite() && *w > 0.0)
+    });
+    let italic = node
+        .props
+        .get("prop:fontStyle")
+        .and_then(Value::as_str)
+        .is_some_and(|raw| raw.eq_ignore_ascii_case("italic"));
+    let default_align = node
+        .props
+        .get("prop:textAlign")
+        .and_then(Value::as_str)
+        .and_then(|raw| match raw {
+            "left" => Some(blocksuite_playground_doc::read::TextAlign::Left),
+            "center" => Some(blocksuite_playground_doc::read::TextAlign::Center),
+            "right" => Some(blocksuite_playground_doc::read::TextAlign::Right),
+            _ => None,
+        });
+    crate::block_flow::ContainerTextStyle {
+        font_family,
+        font_weight,
+        italic,
+        default_align,
+    }
+}
+
+/// Apply container-level color, typography, and alignment of an `affine:edgeless-text` block.
+pub(crate) fn apply_edgeless_text_style(
+    flow: &mut crate::block_flow::BlockFlow,
+    node: &blocksuite_playground_doc::read::BlockNode,
+    theme: crate::theme::PlaygroundTheme,
+) {
+    flow.text_color_override = super::canvas::edgeless_text_color_override(node, theme);
+    flow.container_text_style = edgeless_text_container_style(node);
+}
+
+/// Measure natural content width of an auto-width `affine:edgeless-text` block.
+pub(crate) fn measure_edgeless_text_width(
+    node: &blocksuite_playground_doc::read::BlockNode,
+    input: &crate::block_flow::FlowInput<'_>,
+    window: &ui::Window,
+) -> f32 {
+    let mut flow = crate::block_flow::BlockFlow::new();
+    apply_edgeless_text_style(&mut flow, node, input.theme);
+    let measured = flow.layout_nodes(&node.children, input, window);
+    measured
+        .blocks
+        .iter()
+        .filter_map(|b| {
+            b.body
+                .text
+                .as_ref()
+                .map(|t| b.x + t.x + t.layout.natural_width())
+        })
+        .fold(0.0_f32, f32::max)
 }
 
 #[cfg(test)]

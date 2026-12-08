@@ -3,6 +3,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 use super::preferences::prefs_file;
 use crate::state::{EditorSettings, NewDocDateTitleFormat};
+use blocksuite_editor::edgeless::EdgelessDefaults;
 
 #[cfg(target_arch = "wasm32")]
 const AUTO_TITLE_NEW_DOC_KEY: &str = "affine.desktop.autoTitleNewDoc";
@@ -14,6 +15,8 @@ const CODE_LINE_NUMBERS_KEY: &str = "affine.desktop.codeBlockLineNumbers";
 const DISPLAY_DOC_INFO_KEY: &str = "affine.desktop.displayDocInfo";
 #[cfg(target_arch = "wasm32")]
 const DISPLAY_BACKLINKS_KEY: &str = "affine.desktop.displayBiDirectionalLink";
+#[cfg(target_arch = "wasm32")]
+const EDGELESS_DEFAULTS_KEY: &str = "affine.desktop.edgelessDefaults";
 
 #[cfg(not(target_arch = "wasm32"))]
 const KEY_AUTO_TITLE: &str = "auto_title_new_doc";
@@ -25,6 +28,8 @@ const KEY_CODE_LINE_NUMBERS: &str = "code_block_line_numbers";
 const KEY_DISPLAY_DOC_INFO: &str = "display_doc_info";
 #[cfg(not(target_arch = "wasm32"))]
 const KEY_DISPLAY_BACKLINKS: &str = "display_bi_directional_link";
+#[cfg(not(target_arch = "wasm32"))]
+const KEY_EDGELESS_DEFAULTS: &str = "edgeless_defaults";
 
 pub(crate) fn load_editor_settings_from(path: Option<&std::path::Path>) -> EditorSettings {
     let mut settings = EditorSettings::default();
@@ -47,6 +52,11 @@ pub(crate) fn load_editor_settings_from(path: Option<&std::path::Path>) -> Edito
         }
         if let Some(raw) = crate::wasm_entry::web_local_storage_get(DISPLAY_BACKLINKS_KEY) {
             settings.display_bi_directional_link = raw != "false";
+        }
+        if let Some(raw) = crate::wasm_entry::web_local_storage_get(EDGELESS_DEFAULTS_KEY)
+            && let Ok(parsed) = serde_json::from_str::<EdgelessDefaults>(&raw)
+        {
+            settings.edgeless_defaults = parsed;
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -72,11 +82,16 @@ pub(crate) fn load_editor_settings_from(path: Option<&std::path::Path>) -> Edito
         if let Some(v) = flag(KEY_DISPLAY_BACKLINKS) {
             settings.display_bi_directional_link = v;
         }
+        if let Some(raw) = prefs.get(KEY_EDGELESS_DEFAULTS)
+            && let Ok(parsed) = serde_json::from_value::<EdgelessDefaults>(raw.clone())
+        {
+            settings.edgeless_defaults = parsed;
+        }
     }
     settings
 }
 
-pub(crate) fn save_editor_settings_to(path: Option<&std::path::Path>, settings: EditorSettings) {
+pub(crate) fn save_editor_settings_to(path: Option<&std::path::Path>, settings: &EditorSettings) {
     #[cfg(target_arch = "wasm32")]
     {
         let _ = path;
@@ -101,9 +116,21 @@ pub(crate) fn save_editor_settings_to(path: Option<&std::path::Path>, settings: 
             DISPLAY_BACKLINKS_KEY,
             b(settings.display_bi_directional_link),
         );
+        let serialized = if settings.edgeless_defaults == EdgelessDefaults::default() {
+            "{}".to_owned()
+        } else {
+            serde_json::to_string(&settings.edgeless_defaults).unwrap_or_else(|_| "{}".to_owned())
+        };
+        crate::wasm_entry::web_local_storage_set(EDGELESS_DEFAULTS_KEY, &serialized);
     }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(path) = path {
+        let edgeless_value = if settings.edgeless_defaults == EdgelessDefaults::default() {
+            serde_json::json!({})
+        } else {
+            serde_json::to_value(&settings.edgeless_defaults)
+                .unwrap_or_else(|_| serde_json::json!({}))
+        };
         let _ = prefs_file::write(
             path,
             &[
@@ -121,6 +148,7 @@ pub(crate) fn save_editor_settings_to(path: Option<&std::path::Path>, settings: 
                     KEY_DISPLAY_BACKLINKS,
                     settings.display_bi_directional_link.into(),
                 ),
+                (KEY_EDGELESS_DEFAULTS, edgeless_value),
             ],
         );
     }

@@ -385,10 +385,19 @@ fn settings_modal_keyboard_navigation_shows_focus_rings_and_configures_editor_fo
     desktop.key("end");
     desktop.assert_font(Serif, 24);
 
-    // Tab across Auto-title, Code line numbers, Standard, Full width, Display doc info,
-    // Display bi-directional links -> Close button, verify focus ring, and dismiss with Enter.
-    for _ in 0..7 {
+    // Tab across the remaining Editor controls to the Close button, verify focus ring, and dismiss with Enter.
+    for _ in 0..160 {
         desktop.key("tab");
+        let on_close = desktop.inspect(|_, window, _| {
+            window
+                .frame_snapshot()
+                .elements
+                .get("desktop.settings.close")
+                .is_some_and(|el| el.focused)
+        });
+        if on_close {
+            break;
+        }
     }
     desktop.inspect(|_, window, _| {
         let image = window.render_to_image().unwrap();

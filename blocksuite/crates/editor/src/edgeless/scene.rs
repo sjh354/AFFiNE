@@ -12,11 +12,11 @@ use ui::Window;
 
 use crate::{
     PlaygroundTheme,
-    block_flow::{BlockFlow, FlowInput},
+    block_flow::FlowInput,
     surface::{SurfaceLayout, SurfaceSceneInput, WorldBounds},
 };
 
-use super::canvas::edgeless_text_color_override;
+use super::defaults::{apply_edgeless_text_style, measure_edgeless_text_width};
 use super::{
     CachedNoteFlow, EdgelessCanvasState, EdgelessRenderInput, Layers, NOTE_CARD_PADDING,
     PaintEdgelessText, PaintFrame, PaintItem, PaintNote, PaintSurfaceBlock, SpatialItemInfo,
@@ -293,31 +293,14 @@ pub fn prepare_edgeless_scene(
                                             input.direction,
                                         )
                                     });
-                                let text_color_override =
-                                    edgeless_text_color_override(child, input.theme);
-                                entry.flow.text_color_override = text_color_override;
+                                apply_edgeless_text_style(&mut entry.flow, child, input.theme);
                                 let final_width = if has_max_width {
                                     min_unscaled_w
                                 } else {
                                     let measure_in = make_flow_input(10_000.0, ui::Direction::Ltr);
-                                    let mut measure_flow = BlockFlow::new();
-                                    measure_flow.text_color_override = text_color_override;
-                                    let measured = measure_flow.layout_nodes(
-                                        &child.children,
-                                        &measure_in,
-                                        window,
-                                    );
-                                    let natural_content_w = measured
-                                        .blocks
-                                        .iter()
-                                        .filter_map(|b| {
-                                            b.body
-                                                .text
-                                                .as_ref()
-                                                .map(|t| b.x + t.x + t.layout.natural_width())
-                                        })
-                                        .fold(0.0_f32, f32::max);
-                                    (natural_content_w + 16.0).max(min_unscaled_w)
+                                    let natural_w =
+                                        measure_edgeless_text_width(child, &measure_in, window);
+                                    (natural_w + 16.0).max(min_unscaled_w)
                                 };
                                 // Pass 2: lay out at the resolved container width so textAlign
                                 // (left/center/right) and RTL align cleanly inside natural width.
@@ -937,6 +920,238 @@ mod tests {
                         .any(|c| c == "dangling-child")
                 );
                 assert!(!frame_info.frame_children.iter().any(|c| c == "frame-large"));
+                cx.new(|_| EmptyView)
+            })
+            .unwrap();
+        });
+    }
+
+    #[test]
+    fn edgeless_text_applies_font_family_weight_style_align_and_color() {
+        use blocksuite_playground_doc::read::PageSnapshot;
+        use blocksuite_playground_doc::schema::ParagraphType;
+        use blocksuite_playground_doc::session::PageDocSession;
+        use ui::{Application, HeadlessPlatform};
+        use y_octo::{Any, SessionValue};
+
+        use crate::block_flow::FlowTextLayout;
+        use crate::rich_text::{CaretPosition, WrapAffinity};
+
+        struct EmptyView;
+        impl ui::Render for EmptyView {
+            fn render(
+                &mut self,
+                _: &mut ui::Window,
+                _: &mut ui::Context<Self>,
+            ) -> impl ui::IntoElement {
+                ui::div()
+            }
+        }
+
+        let build_snapshot = |family: &str, weight: &str, style: &str, align: &str, color: &str| {
+            let mut page = PageDocSession::new("edgeless-text-style-doc", 1).unwrap();
+            page.structural_edit(1, |p| {
+                p.add_block(
+                    "page",
+                    BlockSpec::Page {
+                        title: String::new(),
+                    },
+                    None,
+                    None,
+                    1,
+                )?;
+                p.add_block("surf", BlockSpec::Surface, Some("page"), None, 1)?;
+                p.add_block(
+                    "et",
+                    BlockSpec::EdgelessText {
+                        xywh: Some("[0,0,260,80]".into()),
+                    },
+                    Some("surf"),
+                    None,
+                    1,
+                )?;
+                p.set_block_prop("et", "prop:hasMaxWidth", SessionValue::Any(Any::True), 1)?;
+                p.set_block_prop(
+                    "et",
+                    "prop:fontFamily",
+                    SessionValue::Any(Any::String(family.into())),
+                    1,
+                )?;
+                p.set_block_prop(
+                    "et",
+                    "prop:fontWeight",
+                    SessionValue::Any(Any::String(weight.into())),
+                    1,
+                )?;
+                p.set_block_prop(
+                    "et",
+                    "prop:fontStyle",
+                    SessionValue::Any(Any::String(style.into())),
+                    1,
+                )?;
+                p.set_block_prop(
+                    "et",
+                    "prop:textAlign",
+                    SessionValue::Any(Any::String(align.into())),
+                    1,
+                )?;
+                p.set_block_prop(
+                    "et",
+                    "prop:color",
+                    SessionValue::Any(Any::String(color.into())),
+                    1,
+                )?;
+                p.add_block(
+                    "p1",
+                    BlockSpec::Paragraph {
+                        paragraph_type: ParagraphType::Text,
+                        text: "Hello World".into(),
+                    },
+                    Some("et"),
+                    None,
+                    1,
+                )?;
+                Ok(())
+            })
+            .unwrap();
+            page.read_page_snapshot().unwrap()
+        };
+
+        let app = Application::with_platform(HeadlessPlatform::new(800, 600, 1.0))
+            .run_embedded(|cx| crate::register_bundled_fonts(cx).unwrap());
+
+        app.update(|cx| {
+            cx.open_window(ui::WindowOptions::default(), |window, cx| {
+                let palette = PlaygroundTheme::Light.palette();
+                let page_titles = BTreeMap::new();
+                let images = HashMap::new();
+                let measure = |snap: &PageSnapshot, doc_rev: u64| {
+                    let mut state = EdgelessCanvasState::new();
+                    let input = EdgelessRenderInput {
+                        snapshot: snap,
+                        doc_rev,
+                        env_rev: 1,
+                        preview_rev: 0,
+                        preedit_nonce: 0,
+                        theme: PlaygroundTheme::Light,
+                        palette: &palette,
+                        page_titles: &page_titles,
+                        images: &images,
+                        pdf_previews: None,
+                        doc_directory: None,
+                        viewport_width: 800.0,
+                        viewport_height: 600.0,
+                        direction: ui::Direction::Ltr,
+                        form_factor: FormFactor::Desktop,
+                        utc_offset_minutes: 0,
+                        utc_offset_at: None,
+                        editing_selection: None,
+                        local_collapsed: None,
+                        default_code_line_numbers: None,
+                    };
+                    let scene = prepare_edgeless_scene(&mut state, &input, window);
+                    let et = scene.texts.first().expect("edgeless text must be prepared");
+                    let block = et.layout.blocks.first().expect("paragraph block");
+                    let text = block.body.text.as_ref().expect("paragraph text");
+                    let FlowTextLayout::Rich(rich) = &text.layout else {
+                        panic!("expected rich paragraph layout");
+                    };
+                    let natural_w = text.layout.natural_width();
+                    let caret_x = rich
+                        .caret_rect(CaretPosition {
+                            utf16_offset: 0,
+                            affinity: WrapAffinity::Downstream,
+                        })
+                        .origin
+                        .x;
+                    let line_x = rich.lines().first().map(|l| f32::from(l.x)).unwrap_or(0.0);
+                    let line_w = rich
+                        .lines()
+                        .first()
+                        .map(|l| f32::from(l.width))
+                        .unwrap_or(0.0);
+                    (natural_w, f32::from(caret_x), line_x, line_w)
+                };
+
+                let base = build_snapshot(
+                    "blocksuite:surface:Inter",
+                    "400",
+                    "normal",
+                    "left",
+                    "#000000",
+                );
+                let bold = build_snapshot(
+                    "blocksuite:surface:Inter",
+                    "700",
+                    "normal",
+                    "left",
+                    "#000000",
+                );
+                let serif = build_snapshot(
+                    "blocksuite:surface:BebasNeue",
+                    "400",
+                    "normal",
+                    "left",
+                    "#000000",
+                );
+                let italic = build_snapshot(
+                    "blocksuite:surface:Inter",
+                    "400",
+                    "italic",
+                    "left",
+                    "#000000",
+                );
+                let center = build_snapshot(
+                    "blocksuite:surface:Inter",
+                    "400",
+                    "normal",
+                    "center",
+                    "#fb7081",
+                );
+                let right = build_snapshot(
+                    "blocksuite:surface:Inter",
+                    "400",
+                    "normal",
+                    "right",
+                    "#fb7081",
+                );
+
+                let (base_w, base_x, _, base_line_w) = measure(&base, 1);
+                let (bold_w, _, _, _) = measure(&bold, 2);
+                let (serif_w, _, _, _) = measure(&serif, 3);
+                let (_, _, _, italic_line_w) = measure(&italic, 4);
+                let (_, center_x, _, _) = measure(&center, 5);
+                let (_, right_x, _, _) = measure(&right, 6);
+
+                assert!(base_line_w > 0.0 && italic_line_w > 0.0);
+                assert!(
+                    (bold_w - base_w).abs() > 0.5,
+                    "bold weight should change natural width: base={base_w}, bold={bold_w}"
+                );
+                assert!(
+                    (serif_w - base_w).abs() > 0.5,
+                    "different fontFamily should change natural width: base={base_w}, other={serif_w}"
+                );
+                assert!(
+                    base_x < center_x && center_x < right_x,
+                    "textAlign should shift caret x: left={base_x}, center={center_x}, right={right_x}"
+                );
+                let parsed = crate::edgeless::defaults::edgeless_text_container_style(
+                    italic
+                        .root
+                        .as_ref()
+                        .unwrap()
+                        .walk()
+                        .find(|n| n.id == "et")
+                        .unwrap(),
+                );
+                assert!(parsed.italic);
+                assert_eq!(parsed.font_weight, Some(400.0));
+                assert_eq!(parsed.font_family.as_deref(), Some("Inter"));
+                assert_eq!(
+                    parsed.default_align,
+                    Some(blocksuite_playground_doc::read::TextAlign::Left)
+                );
                 cx.new(|_| EmptyView)
             })
             .unwrap();

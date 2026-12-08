@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use affine_store::directory::DocMode;
-use blocksuite_editor::block_flow::civil_from_days;
+use blocksuite_editor::{block_flow::civil_from_days, edgeless::EdgelessDefaults};
 
 use super::{DesktopAppState, parse_day};
 use crate::i18n::Locale;
@@ -46,14 +46,15 @@ impl NewDocDateTitleFormat {
     }
 }
 
-/// Persisted `General -> Editor` toggles consumed directly by the desktop workbench and editor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Persisted `General -> Editor` toggles and Edgeless defaults consumed by the workbench and editor.
+#[derive(Clone, Debug, PartialEq)]
 pub struct EditorSettings {
     pub auto_title_new_doc: bool,
     pub new_doc_date_title_format: NewDocDateTitleFormat,
     pub code_block_line_numbers: bool,
     pub display_doc_info: bool,
     pub display_bi_directional_link: bool,
+    pub edgeless_defaults: EdgelessDefaults,
 }
 
 impl Default for EditorSettings {
@@ -64,13 +65,14 @@ impl Default for EditorSettings {
             code_block_line_numbers: true,
             display_doc_info: true,
             display_bi_directional_link: true,
+            edgeless_defaults: EdgelessDefaults::default(),
         }
     }
 }
 
 impl EditorSettings {
     /// Format `today_date` (`YYYY-MM-DD`) according to the selected `new_doc_date_title_format`.
-    pub fn format_new_doc_date_title(self, today_date: &str, display_language: &str) -> String {
+    pub fn format_new_doc_date_title(&self, today_date: &str, display_language: &str) -> String {
         let Some(days) = parse_day(today_date) else {
             return String::new();
         };
@@ -87,7 +89,7 @@ impl EditorSettings {
 
     /// Resolve a unique title matching Web's `getUniqueNewDocDateTitle` (`<date>`, `<date>(2)`, …).
     pub fn unique_new_doc_date_title<'a>(
-        self,
+        &self,
         today_date: &str,
         display_language: &str,
         existing_titles: impl IntoIterator<Item = &'a str>,

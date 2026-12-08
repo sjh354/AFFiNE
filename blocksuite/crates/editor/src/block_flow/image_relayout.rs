@@ -115,6 +115,7 @@ impl BlockFlow {
             embed_states: &self.embed_states,
             embeds_shielded: self.embeds_shielded,
             text_color_override: self.text_color_override,
+            container_text_style: &self.container_text_style,
             image_resize_preview: self
                 .image_resize_preview
                 .as_ref()

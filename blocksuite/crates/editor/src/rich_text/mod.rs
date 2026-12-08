@@ -392,6 +392,7 @@ pub struct RichParagraphStyle {
     pub code_font_family: SharedString,
     pub font_size: f32,
     pub base_weight: FontWeight,
+    pub base_italic: bool,
     pub line_height: f32,
     /// Measured alphabetic baseline within the line box. Defaults to centered font metrics.
     pub baseline_offset: Option<f32>,
@@ -480,6 +481,7 @@ impl RichParagraphStyle {
             code_font_family: family(typography.font_code_family),
             font_size: typography.font_base_px,
             base_weight: FontWeight::NORMAL,
+            base_italic: false,
             line_height: typography.line_height_base_px,
             baseline_offset: None,
             letter_spacing: 0.,

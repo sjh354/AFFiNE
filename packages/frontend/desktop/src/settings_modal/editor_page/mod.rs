@@ -1,5 +1,11 @@
 //! General -> Editor settings page with persisted, genuinely consumed editor controls.
 
+mod edgeless;
+mod edgeless_controls;
+mod edgeless_i18n;
+#[cfg(test)]
+mod edgeless_tests;
+
 use std::rc::Rc;
 
 use affine_store::directory::DocMode;
@@ -84,7 +90,7 @@ pub(super) fn close_date_format_if_open(menu: &Entity<DateFormatMenuState>, app:
     true
 }
 
-fn update_editor_setting(
+pub(self) fn update_editor_setting(
     shell: &ui::WeakEntity<DesktopShellView>,
     app: &mut App,
     mutate: impl FnOnce(&mut DesktopAppState),
@@ -93,7 +99,7 @@ fn update_editor_setting(
         mutate(&mut view.state);
         editor_prefs::save_editor_settings_to(
             view.state.prefs_path.as_deref(),
-            view.state.editor_settings,
+            &view.state.editor_settings,
         );
         cx.notify();
     });
@@ -377,11 +383,17 @@ impl SettingsModal {
         let palette = self.palette;
         let state = self.shell.read(app).state();
         let mode = state.theme;
+        let language = state.display_language.clone();
         let default_mode = new_doc_default_mode(state);
         let font_style = state.editor_font.style;
         let font_size = state.editor_font.size();
         let full_width = state.full_width_layout();
-        let editor_settings = state.editor_settings;
+        let auto_title_new_doc = state.editor_settings.auto_title_new_doc;
+        let new_doc_date_title_format = state.editor_settings.new_doc_date_title_format;
+        let code_block_line_numbers = state.editor_settings.code_block_line_numbers;
+        let display_doc_info = state.editor_settings.display_doc_info;
+        let display_bi_directional_link = state.editor_settings.display_bi_directional_link;
+        let edgeless_defaults = state.editor_settings.edgeless_defaults.clone();
         let weak_shell = self.shell.downgrade();
 
         let menu = date_format_menu_state(window, app);
@@ -440,7 +452,7 @@ impl SettingsModal {
                     let auto_title_shell = weak_shell.clone();
                     toggle_switch(
                         "desktop.settings.editor.auto_title_new_doc",
-                        editor_settings.auto_title_new_doc,
+                        auto_title_new_doc,
                         false,
                         palette,
                         stops,
@@ -461,13 +473,13 @@ impl SettingsModal {
             ),
         ];
 
-        if editor_settings.auto_title_new_doc {
+        if auto_title_new_doc {
             general_rows.push(control_row(
                 t.rows.date_format,
                 t.rows.date_format_desc,
                 date_format_selector(
                     &self.shell,
-                    editor_settings.new_doc_date_title_format,
+                    new_doc_date_title_format,
                     t.rows.journal,
                     palette,
                     mode,
@@ -492,7 +504,7 @@ impl SettingsModal {
                 let line_numbers_shell = weak_shell.clone();
                 toggle_switch(
                     "desktop.settings.editor.code_line_numbers",
-                    editor_settings.code_block_line_numbers,
+                    code_block_line_numbers,
                     false,
                     palette,
                     stops,
@@ -540,7 +552,7 @@ impl SettingsModal {
                     let doc_info_shell = weak_shell.clone();
                     toggle_switch(
                         "desktop.settings.editor.display_doc_info",
-                        editor_settings.display_doc_info,
+                        display_doc_info,
                         false,
                         palette,
                         stops,
@@ -563,7 +575,7 @@ impl SettingsModal {
                     let backlinks_shell = weak_shell;
                     toggle_switch(
                         "desktop.settings.editor.display_bi_directional_link",
-                        editor_settings.display_bi_directional_link,
+                        display_bi_directional_link,
                         false,
                         palette,
                         stops,
@@ -581,10 +593,22 @@ impl SettingsModal {
             ),
         ];
 
-        vec![
+        let mut sections = vec![
             section(Some(t.editor_general_section), general_rows, palette),
             section(Some(t.page_section), page_rows, palette),
-        ]
+        ];
+        sections.push(edgeless::edgeless_section(
+            &self.shell,
+            &edgeless_defaults,
+            edgeless_i18n::edgeless_strings_for(&language),
+            mode,
+            stacked,
+            palette,
+            stops,
+            window,
+            app,
+        ));
+        sections
     }
 }
 
@@ -625,7 +649,7 @@ mod tests {
     fn hiding_date_format_closes_open_menu_and_does_not_swallow_escape() {
         use ui_tokens::ThemeMode;
 
-        use super::super::{Page, tests::Session};
+        use crate::settings_modal::{Page, tests::Session};
 
         let session = Session::new(1280, 800, ThemeMode::Light);
         session.click(Page::Editor.id());

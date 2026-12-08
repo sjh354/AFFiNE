@@ -276,7 +276,7 @@ mod cases {
         let (_, app, win, _) = start_edgeless_toolbar_view();
         app.update(|cx| {
             win.update(cx, |v, w, cx| {
-                v.set_edgeless_defaults(d.clone());
+                v.set_edgeless_defaults(d.clone(), cx);
                 let ids = create_all(v, w, cx);
                 let of =
                     |key: EdgelessPropsKey| ids.iter().find(|(k, _)| *k == key).unwrap().1.clone();
@@ -395,7 +395,7 @@ mod cases {
         let (_, app, win, hw) = start_edgeless_toolbar_view();
         let a = app.update(|cx| {
             win.update(cx, |v, w, cx| {
-                v.set_edgeless_defaults(settings.clone());
+                v.set_edgeless_defaults(settings.clone(), cx);
                 let a = created(v, w, cx, "shape", |v, w, cx| {
                     release(v, shape(ShapePreset::Rect, 100.0), w, cx)
                 });
@@ -446,7 +446,7 @@ mod cases {
                 let mut next = settings.clone();
                 next.shape_rect.fill_color = EdgelessColor::single("#00ff00");
                 next.shape_rect.stroke_width = 6.0;
-                v.set_edgeless_defaults(next);
+                v.set_edgeless_defaults(next, cx);
                 let c = created(v, w, cx, "shape", |v, w, cx| {
                     release(v, shape(ShapePreset::Rect, 1000.0), w, cx)
                 });
@@ -478,6 +478,53 @@ mod cases {
                     &props(v, &hl),
                     &[("/color", json!("#84cfff4d")), ("/lineWidth", json!(10))],
                 );
+            })
+            .unwrap();
+        });
+    }
+
+    #[test]
+    fn batch_style_edit_deduplicates_per_props_key_and_records_latest_style() {
+        let (_, app, win, hw) = start_edgeless_toolbar_view();
+        let (a, b) = app.update(|cx| {
+            win.update(cx, |v, w, cx| {
+                let a = created(v, w, cx, "shape", |v, w, cx| {
+                    release(v, shape(ShapePreset::Rect, 100.0), w, cx)
+                });
+                let b = created(v, w, cx, "shape", |v, w, cx| {
+                    release(v, shape(ShapePreset::Rect, 320.0), w, cx)
+                });
+                v.edgeless_set_selection([a.clone(), b.clone()], cx);
+                (a, b)
+            })
+            .unwrap()
+        });
+        hw.request_frame();
+        app.update(|cx| {
+            win.update(cx, |v, w, cx| {
+                v.apply_edgeless_element_action(
+                    EdgelessElementAction::SetColor {
+                        slot: ElementColorSlot::Fill,
+                        color: ColorValue::Single("#2266aa".into()),
+                    },
+                    cx,
+                );
+                assert_eq!(props(v, &a)["fillColor"], json!("#2266aa"));
+                assert_eq!(props(v, &b)["fillColor"], json!("#2266aa"));
+
+                let c = created(v, w, cx, "shape", |v, w, cx| {
+                    release(v, shape(ShapePreset::Rect, 540.0), w, cx)
+                });
+                assert_props(
+                    "batch recorded",
+                    &props(v, &c),
+                    &[("/fillColor", json!("#2266aa"))],
+                );
+
+                // Setting identical defaults is a no-op that preserves current resolved settings.
+                let same = v.edgeless_defaults().clone();
+                v.set_edgeless_defaults(same.clone(), cx);
+                assert_eq!(v.edgeless_defaults(), &same);
             })
             .unwrap();
         });

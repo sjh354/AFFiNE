@@ -1,18 +1,19 @@
 //! Default properties of new Edgeless elements: writing them into the document, and
 //! remembering the properties that canvas edits change.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
-use blocksuite_playground_doc::{DocResult, read::PageSnapshot, session::PageDocSession};
+use blocksuite_playground_doc::{
+    DocResult,
+    read::{BlockContent, PageSnapshot},
+    session::PageDocSession,
+};
 use serde_json::{Map, Value};
 use y_octo::SessionValue;
 
 use crate::PlaygroundView;
 
-use super::{
-    EdgelessDefaults, EdgelessPropsKey, find_block, find_surface_element,
-    paste_convert::json_to_any,
-};
+use super::{EdgelessDefaults, EdgelessPropsKey, paste_convert::json_to_any};
 
 /// Write the properties of `key` that differ from what the surface element spec writes, in
 /// the open transaction. Fields in `skip` are already set by the spec.
@@ -74,24 +75,56 @@ fn block_value(value: &Value) -> SessionValue {
     }
 }
 
-/// The model type, wire properties (without the `prop:` prefix for blocks) of `id`.
-fn model_props(snapshot: &PageSnapshot, id: &str) -> Option<(String, Map<String, Value>)> {
-    if let Some((_, element)) = find_surface_element(snapshot, id) {
-        let model = element.props.get("type")?.as_str()?.to_owned();
-        let props = element
-            .props
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        return Some((model, props));
+/// Collect `(model, props)` for every id in `ids` in one O(N) pass over `snapshot`.
+fn collect_model_props(
+    snapshot: &PageSnapshot,
+    ids: &BTreeSet<String>,
+) -> HashMap<String, (String, Map<String, Value>)> {
+    let mut index = HashMap::with_capacity(ids.len());
+    if ids.is_empty() {
+        return index;
     }
-    let block = find_block(snapshot, id)?;
-    let props = block
-        .props
-        .iter()
-        .filter_map(|(k, v)| Some((k.strip_prefix("prop:")?.to_owned(), v.clone())))
-        .collect();
-    Some((block.flavour.clone(), props))
+    for node in snapshot.root.iter().flat_map(|root| root.walk()) {
+        if ids.contains(&node.id) {
+            let props = node
+                .props
+                .iter()
+                .filter_map(|(k, v)| Some((k.strip_prefix("prop:")?.to_owned(), v.clone())))
+                .collect();
+            index.insert(node.id.clone(), (node.flavour.clone(), props));
+        }
+        if let BlockContent::Surface { elements, .. } = &node.content {
+            for element in elements {
+                if ids.contains(&element.id)
+                    && let Some(model) = element.props.get("type").and_then(Value::as_str)
+                {
+                    let props = element
+                        .props
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect();
+                    index.insert(element.id.clone(), (model.to_owned(), props));
+                }
+            }
+        }
+    }
+    index
+}
+
+fn merge_patch_object(target: &mut Map<String, Value>, patch: Map<String, Value>) {
+    for (key, value) in patch {
+        match (target.get_mut(&key), value) {
+            (Some(Value::Object(existing)), Value::Object(incoming))
+                if !(incoming.contains_key("dark") && incoming.contains_key("light"))
+                    && !incoming.contains_key("normal") =>
+            {
+                merge_patch_object(existing, incoming);
+            }
+            (_, value) => {
+                target.insert(key, value);
+            }
+        }
+    }
 }
 
 /// The leaves of `new` that differ from `old`. Plain objects (a note's `edgeless`) compare
@@ -111,45 +144,73 @@ fn changed(old: Option<&Value>, new: &Value) -> Option<Value> {
     }
 }
 
-/// The style properties that changed on `ids` between two snapshots, by props key, like
-/// `crud.updateElement` hands them to `recordLastProps`.
+/// The style properties that changed on `ids` between two snapshots, deduplicated by props
+/// key (at most 13 groups), like `crud.updateElement` hands them to `recordLastProps`.
 fn changed_props(
     before: &PageSnapshot,
     after: &PageSnapshot,
     ids: &BTreeSet<String>,
     defaults: &EdgelessDefaults,
 ) -> Vec<(EdgelessPropsKey, Value)> {
-    let mut out = Vec::new();
+    let before_map = collect_model_props(before, ids);
+    let after_map = collect_model_props(after, ids);
+    let mut group_cache: Vec<(EdgelessPropsKey, Map<String, Value>)> = Vec::new();
+    let mut grouped: Vec<(EdgelessPropsKey, Map<String, Value>)> = Vec::new();
     for id in ids {
-        let (Some((_, old)), Some((model, new))) =
-            (model_props(before, id), model_props(after, id))
-        else {
+        let (Some((_, old)), Some((model, new))) = (before_map.get(id), after_map.get(id)) else {
             continue;
         };
         let radius = new.get("radius").and_then(Value::as_f64).unwrap_or(0.0);
         let shape_type = new.get("shapeType").and_then(Value::as_str);
-        let Some(key) = EdgelessPropsKey::for_model(&model, shape_type, radius) else {
+        let Some(key) = EdgelessPropsKey::for_model(model, shape_type, radius) else {
             continue;
         };
-        let Value::Object(group) = defaults.group_json(key) else {
-            continue;
+        let group = if let Some((_, cached)) = group_cache.iter().find(|(k, _)| *k == key) {
+            cached
+        } else {
+            let Value::Object(map) = defaults.group_json(key) else {
+                continue;
+            };
+            group_cache.push((key, map));
+            &group_cache[group_cache.len() - 1].1
+        };
+        let optional: &[&str] = match key {
+            EdgelessPropsKey::Shape(_) => &["textHorizontalAlign", "textVerticalAlign"],
+            _ => &[],
         };
         let patch: Map<String, Value> = group
             .keys()
-            .filter_map(|field| Some((field.clone(), changed(old.get(field), new.get(field)?)?)))
+            .map(String::as_str)
+            .chain(optional.iter().copied())
+            .filter_map(|field| Some((field.to_owned(), changed(old.get(field), new.get(field)?)?)))
             .collect();
         if !patch.is_empty() {
-            out.push((key, Value::Object(patch)));
+            if let Some((_, existing)) = grouped.iter_mut().find(|(k, _)| *k == key) {
+                merge_patch_object(existing, patch);
+            } else {
+                grouped.push((key, patch));
+            }
         }
     }
-    out
+    grouped
+        .into_iter()
+        .map(|(key, patch)| (key, Value::Object(patch)))
+        .collect()
 }
 
 impl PlaygroundView {
     /// Replace the persisted default properties of new Edgeless elements. Properties changed
     /// on the canvas in this session keep precedence; the settings are never written back.
-    pub fn set_edgeless_defaults(&mut self, defaults: EdgelessDefaults) {
+    pub fn set_edgeless_defaults(
+        &mut self,
+        defaults: EdgelessDefaults,
+        cx: &mut ui::Context<Self>,
+    ) {
+        if self.edgeless.authoring.props.settings() == &defaults {
+            return;
+        }
         self.edgeless.authoring.props.set_settings(defaults);
+        cx.notify();
     }
 
     /// The persisted default properties of new Edgeless elements.

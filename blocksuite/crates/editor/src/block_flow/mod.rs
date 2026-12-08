@@ -61,7 +61,7 @@ pub use inline::{
     ImageSlot, InlineAlign, InlineBaseline, InlineLayout, InlineStyle, decode_image,
     decode_image_with_dimensions, image_slot_fingerprint, layout_inline,
 };
-pub use layout::BlockFlow;
+pub use layout::{BlockFlow, ContainerTextStyle};
 #[cfg(not(target_arch = "wasm32"))]
 pub use native_pdf_provider::{
     clear_native_pdf_scope, clear_staged_native_pdf_previews_for_source, flush_native_pdf_previews,

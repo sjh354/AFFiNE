@@ -318,7 +318,7 @@ impl ParagraphLayout<'_> {
                     } else {
                         FontWeight::BLACK
                     };
-                    if s.marks.italic && !is_latex {
+                    if (s.marks.italic || style.base_italic) && !is_latex {
                         font.style = FontStyle::Italic;
                     }
                     let color = if is_latex_error {
@@ -645,6 +645,9 @@ impl RichParagraph {
         let line_height = px(style.line_height.max(1.));
         let mut font = ui::font(style.font_family.clone());
         font.weight = style.base_weight;
+        if style.base_italic {
+            font.style = FontStyle::Italic;
+        }
         let id = ts.resolve_font(&font);
         let ascent = ts.ascent(id, px(style.font_size));
         let descent = ts.descent(id, px(style.font_size)).abs();

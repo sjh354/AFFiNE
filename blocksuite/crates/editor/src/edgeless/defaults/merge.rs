@@ -35,8 +35,8 @@ fn collect_leaves(value: &Value, path: &mut Vec<String>, out: &mut Vec<(Vec<Stri
     }
 }
 
-/// Set the leaf at `path` when every step names a field that `root` already has.
-fn set_known(root: &mut Value, path: &[String], leaf: Value) -> bool {
+/// Set or insert the leaf at `path` when every parent step names an object in `root`.
+fn set_leaf(root: &mut Value, path: &[String], leaf: Value) -> bool {
     let Some((last, parents)) = path.split_last() else {
         return false;
     };
@@ -47,9 +47,9 @@ fn set_known(root: &mut Value, path: &[String], leaf: Value) -> bool {
             _ => return false,
         }
     }
-    match node.as_object_mut().and_then(|map| map.get_mut(last)) {
-        Some(slot) => {
-            *slot = leaf;
+    match node.as_object_mut() {
+        Some(map) => {
+            map.insert(last.clone(), leaf);
             true
         }
         None => false,
@@ -66,9 +66,11 @@ pub(super) fn patch_leaves<T: Serialize + DeserializeOwned + Clone>(base: &T, pa
     collect_leaves(patch, &mut Vec::new(), &mut leaves);
     for (path, leaf) in leaves {
         let mut trial = current.clone();
-        if set_known(&mut trial, &path, leaf) && serde_json::from_value::<T>(trial.clone()).is_ok()
+        if set_leaf(&mut trial, &path, leaf)
+            && let Ok(parsed) = serde_json::from_value::<T>(trial)
+            && let Ok(normalized) = serde_json::to_value(&parsed)
         {
-            current = trial;
+            current = normalized;
         }
     }
     serde_json::from_value(current).unwrap_or_else(|_| base.clone())

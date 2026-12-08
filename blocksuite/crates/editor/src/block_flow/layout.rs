@@ -11,6 +11,15 @@ use crate::theme::Palette;
 
 use super::*;
 
+/// Optional container-level text style inherited by child blocks (used by `affine:edgeless-text`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ContainerTextStyle {
+    pub font_family: Option<String>,
+    pub font_weight: Option<f32>,
+    pub italic: bool,
+    pub default_align: Option<BlockAlign>,
+}
+
 /// World-space page layout with per-block reuse across passes.
 #[derive(Default)]
 pub struct BlockFlow {
@@ -38,6 +47,8 @@ pub struct BlockFlow {
     pub embeds_shielded: bool,
     /// Optional container-level default text color override (used by `affine:edgeless-text`).
     pub text_color_override: Option<Hsla>,
+    /// Optional container-level typography and alignment override (used by `affine:edgeless-text`).
+    pub container_text_style: ContainerTextStyle,
     /// Transient `(block_id, width, height)` preview during an interactive Page `affine:image` resize drag.
     pub image_resize_preview: Option<(String, f32, f32)>,
     /// Transient in-place caption editing state so only the active captioned block re-lays out.
@@ -68,6 +79,7 @@ pub(super) struct FlowPass<'a> {
     pub(super) embed_states: &'a HashMap<String, EmbedCardState>,
     pub(super) embeds_shielded: bool,
     pub(super) text_color_override: Option<Hsla>,
+    pub(super) container_text_style: &'a ContainerTextStyle,
     pub(super) image_resize_preview: Option<(&'a str, f32, f32)>,
     pub(super) caption_draft: Option<&'a CaptionDraft>,
     pub(super) blocks: Vec<FlowBlock>,
@@ -160,7 +172,10 @@ impl BlockFlow {
             self.prune_local_expanded(input.snapshot);
         }
         let direction = input.direction;
-        let default_align = input.start_align();
+        let default_align = self
+            .container_text_style
+            .default_align
+            .unwrap_or_else(|| input.start_align());
         let mut pass = FlowPass {
             dirty,
             input,
@@ -183,6 +198,7 @@ impl BlockFlow {
             embed_states: &self.embed_states,
             embeds_shielded: self.embeds_shielded,
             text_color_override: self.text_color_override,
+            container_text_style: &self.container_text_style,
             image_resize_preview: self
                 .image_resize_preview
                 .as_ref()
@@ -275,7 +291,10 @@ impl BlockFlow {
         visited_embeds: BTreeSet<String>,
     ) -> FlowLayout {
         let direction = input.direction;
-        let default_align = input.start_align();
+        let default_align = self
+            .container_text_style
+            .default_align
+            .unwrap_or_else(|| input.start_align());
         let mut pass = FlowPass {
             dirty: None,
             input,
@@ -298,6 +317,7 @@ impl BlockFlow {
             embed_states: &self.embed_states,
             embeds_shielded: self.embeds_shielded,
             text_color_override: self.text_color_override,
+            container_text_style: &self.container_text_style,
             image_resize_preview: self
                 .image_resize_preview
                 .as_ref()
@@ -357,6 +377,13 @@ impl<'a> FlowPass<'a> {
         if let Some(c) = self.text_color_override {
             (c.h.to_bits(), c.s.to_bits(), c.l.to_bits(), c.a.to_bits()).hash(&mut hasher);
         }
+        self.container_text_style.font_family.hash(&mut hasher);
+        self.container_text_style
+            .font_weight
+            .map(f32::to_bits)
+            .hash(&mut hasher);
+        self.container_text_style.italic.hash(&mut hasher);
+        self.container_text_style.default_align.hash(&mut hasher);
         hasher.finish()
     }
 

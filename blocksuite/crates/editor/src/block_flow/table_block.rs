@@ -85,7 +85,11 @@ impl FlowPass<'_> {
         ink: Hsla,
         align: BlockAlign,
     ) -> Option<(RichParagraph, RichParagraphStyle)> {
-        let family = self.input.typography.unwrap_or_default().style().family();
+        let family = self
+            .container_text_style
+            .font_family
+            .as_deref()
+            .unwrap_or_else(|| self.input.typography.unwrap_or_default().style().family());
         let has_workspace_index =
             !self.input.page_titles.is_empty() || self.input.doc_directory.is_some();
         let paragraph =
@@ -112,9 +116,14 @@ impl FlowPass<'_> {
         style.code_font_size = code_font_size;
         style.code_baseline *= code_scale;
         style.code_descent *= code_scale;
-        style.font_family = family.into();
+        let base_weight = match self.container_text_style.font_weight {
+            Some(weight) if spec.font_weight <= 400.0 => weight,
+            _ => spec.font_weight,
+        };
+        style.font_family = family.to_owned().into();
         style.font_size = spec.font_size;
-        style.base_weight = FontWeight(spec.font_weight);
+        style.base_weight = FontWeight(base_weight);
+        style.base_italic = self.container_text_style.italic;
         style.line_height = spec.line_height;
         style.baseline_offset = Some(spec.baseline);
         style.letter_spacing = spec.letter_spacing;
