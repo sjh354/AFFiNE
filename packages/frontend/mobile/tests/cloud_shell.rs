@@ -4571,3 +4571,162 @@ fn enable_cloud_stops_for_a_missing_file_of_a_page_whatever_its_id() {
         .unwrap();
     }
 }
+
+#[test]
+fn oauth_probe_captcha_required_applies_to_subsequent_email_sign_in() {
+    for cancel_in_flight in [false, true] {
+        let probe_gate = AsyncGate::new();
+        let ctrl = Arc::new(Mutex::new(PendingController {
+            enable_probe_port: true,
+            probe_gate: Some(probe_gate.clone()),
+            ..Default::default()
+        }));
+        let mut initial_state =
+            seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+        initial_state.open_sign_in_sheet(None, None, None, 10.0);
+
+        let (platform, app, view, click_el) = spawn_test_shell(initial_state, Some(ctrl.clone()));
+        click_el("mobile.sheet.sign_in.oauth.google");
+
+        if cancel_in_flight {
+            // Reopen the sign-in sheet while the OAuth probe is still in flight so `is_current`
+            // becomes false, leaving `sign_in_flow` with `captcha_required = false`.
+            app.update(|cx| {
+                view.update(cx, |v, _, _| {
+                    v.state.open_sign_in_sheet(None, None, None, 20.0);
+                })
+            })
+            .unwrap();
+        }
+
+        probe_gate.resolve(Ok(ServerProbe {
+            name: "AFFiNE Cloud".into(),
+            version: "0.28.0".into(),
+            captcha_required: true,
+            capabilities: None,
+            config: Some(serde_json::json!({ "version": "0.28.0" })),
+        }));
+        platform.run_until_parked();
+
+        app.update(|cx| {
+            view.update(cx, |v, _, _| {
+                assert_eq!(ctrl.lock().unwrap().probe_calls, 1);
+                v.state.cloud.email_field.set("alice@example.com");
+            })
+        })
+        .unwrap();
+
+        click_el("mobile.sheet.sign_in.continue_btn");
+        platform.run_until_parked();
+
+        app.update(|cx| {
+            view.update(cx, |v, _, _| {
+                assert!(
+                    matches!(
+                        v.state.cloud.sign_in_step(),
+                        Some(SignInStep::SolvingCaptcha { .. })
+                    ),
+                    "cancel_in_flight={cancel_in_flight}: expected SolvingCaptcha, got {:?}",
+                    v.state.cloud.sign_in_step()
+                );
+                assert_eq!(
+                    v.state.cloud.sign_in_focused_field,
+                    affine_mobile::state::SignInField::Captcha
+                );
+            })
+        })
+        .unwrap();
+    }
+}
+
+#[test]
+fn set_platform_and_channel_invalidates_server_versions_and_sign_in_session() {
+    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+    state
+        .cloud
+        .set_platform_and_channel(PlatformKind::Android, MobileReleaseChannel::Stable);
+    state
+        .cloud
+        .record_server_version(DEFAULT_CLOUD_SERVER_ID, "0.28.0".to_string());
+    state
+        .cloud
+        .registry
+        .add_self_hosted_server(
+            "team",
+            "https://team.example.com",
+            Some(serde_json::json!({ "version": "0.28.0" })),
+        )
+        .unwrap();
+    state
+        .cloud
+        .record_server_version("team", "0.28.0".to_string());
+
+    state.open_sign_in_sheet(None, None, None, 10.0);
+    assert!(state.cloud.sign_in_flow.is_some());
+    state.cloud.sign_in_error = Some("stale error".to_string());
+
+    state
+        .cloud
+        .set_platform_and_channel(PlatformKind::Android, MobileReleaseChannel::Canary);
+    assert!(
+        !state
+            .cloud
+            .server_versions
+            .contains_key(DEFAULT_CLOUD_SERVER_ID)
+    );
+    assert_eq!(
+        state.cloud.server_versions.get("team").map(String::as_str),
+        Some("0.28.0")
+    );
+    assert!(state.cloud.sign_in_flow.is_none());
+    assert!(state.cloud.sign_in_error.is_none());
+
+    state
+        .cloud
+        .set_platform_and_channel(PlatformKind::Web, MobileReleaseChannel::Canary);
+    assert!(!state.cloud.server_versions.contains_key("team"));
+
+    // Verify in-flight sign-in request cannot write back after channel switch bumps session gen.
+    let preflight_gate = AsyncGate::new();
+    let ctrl = Arc::new(Mutex::new(PendingController {
+        preflight_gate: Some(preflight_gate.clone()),
+        ..Default::default()
+    }));
+    let mut in_flight_state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+    in_flight_state
+        .cloud
+        .set_platform_and_channel(PlatformKind::Android, MobileReleaseChannel::Stable);
+    in_flight_state
+        .cloud
+        .record_server_version(DEFAULT_CLOUD_SERVER_ID, "0.28.0".to_string());
+    in_flight_state.open_sign_in_sheet(None, None, None, 10.0);
+    in_flight_state.cloud.email_field.set("alice@example.com");
+
+    let (platform, app, view, click_el) = spawn_test_shell(in_flight_state, Some(ctrl));
+    click_el("mobile.sheet.sign_in.continue_btn");
+
+    app.update(|cx| {
+        view.update(cx, |v, _, _| {
+            assert!(v.state.cloud.cloud_request_in_flight);
+            v.state
+                .cloud
+                .set_platform_and_channel(PlatformKind::Android, MobileReleaseChannel::Canary);
+            assert!(v.state.cloud.sign_in_flow.is_none());
+        })
+    })
+    .unwrap();
+
+    preflight_gate.resolve(Ok(LoginPreflight {
+        attempt_id: "att-stale".into(),
+        methods: vec![LoginMethod::VerificationCode],
+    }));
+    platform.run_until_parked();
+
+    app.update(|cx| {
+        view.update(cx, |v, _, _| {
+            assert!(!v.state.cloud.cloud_request_in_flight);
+            assert!(v.state.cloud.sign_in_flow.is_none());
+        })
+    })
+    .unwrap();
+}

@@ -455,12 +455,39 @@ impl CloudShellState {
         platform: PlatformKind,
         channel: MobileReleaseChannel,
     ) {
+        let old_selected = self
+            .selected_server_entry()
+            .map(|e| (e.id.clone(), e.base_url.clone()));
         self.release_channel = channel;
         let mut next = ServerRegistry::for_channel(platform, channel);
         next.preserve_entries_from(self.registry.list());
+        self.server_versions.retain(|server_id, _| {
+            let Some(old_entry) = self.registry.get(server_id) else {
+                return false;
+            };
+            let Some(new_entry) = next.get(server_id) else {
+                return false;
+            };
+            old_entry.base_url.eq_ignore_ascii_case(&new_entry.base_url)
+        });
         self.registry = next;
         if self.registry.get(&self.selected_server_id).is_none() {
             self.selected_server_id = DEFAULT_CLOUD_SERVER_ID.to_string();
+        }
+        let new_selected = self
+            .selected_server_entry()
+            .map(|e| (e.id.as_str(), e.base_url.as_str()));
+        let selected_changed = match (old_selected.as_ref(), new_selected) {
+            (Some((old_id, old_url)), Some((new_id, new_url))) => {
+                old_id != new_id || !old_url.eq_ignore_ascii_case(new_url)
+            }
+            (None, None) => false,
+            _ => true,
+        };
+        if selected_changed {
+            self.sign_in_flow = None;
+            self.sign_in_error = None;
+            self.sign_in_session_gen = self.sign_in_session_gen.wrapping_add(1);
         }
     }
 

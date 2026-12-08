@@ -1316,9 +1316,20 @@ fn sign_in_magic_link_resend_sends_fresh_csprng_client_nonce_on_native() {
         Some(SignInStep::WaitingMagicLink { client_nonce: Some(nonce), .. }) if nonce == second
     )));
 
-    // Web platform keeps `client_nonce` as `None` for cross-device compatibility.
-    app.update(|v, _| {
+    // Web platform clears the prior origin's sign-in flow and keeps `client_nonce` as `None`.
+    app.update(|v, cx| {
         v.state.cloud.set_platform(PlatformKind::Web);
+        assert!(v.state.cloud.sign_in_flow.is_none());
+        v.state.open_sign_in_sheet(None, None, None, 124_000.0);
+        v.state.cloud.email_field.set("lin@example.com");
+        cx.notify();
+    });
+    app.click_id("mobile.sheet.sign_in.continue_btn");
+    assert!(app.read(|v| matches!(
+        v.state.cloud.sign_in_flow.as_ref().map(|f| f.step()),
+        Some(SignInStep::EnteringPassword { email }) if email == "lin@example.com"
+    )));
+    app.update(|v, _| {
         let mut port = CountingSessionPort {
             preflight_calls: Arc::new(AtomicUsize::new(0)),
             code_calls: Arc::new(AtomicUsize::new(0)),

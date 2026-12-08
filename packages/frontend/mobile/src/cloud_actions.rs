@@ -187,6 +187,7 @@ impl MobileShellView {
                 Some(locale.strings().server_invalid_url_error.to_string());
             return;
         };
+        let selected_captcha = selected.captcha_required();
         let selected_id = selected.id;
         let already_verified = self.state.cloud.server_versions.contains_key(&selected_id);
         let Some(req_gen) = self.state.cloud.begin_cloud_request() else {
@@ -206,6 +207,7 @@ impl MobileShellView {
             return;
         };
         flow.cancel();
+        flow = SignInFlow::new(selected_origin.clone(), selected_captcha);
 
         let session_gen = self.state.cloud.sign_in_session_gen;
         cx.spawn(async move |view, cx| {
@@ -215,6 +217,12 @@ impl MobileShellView {
             } else if let Some(host) = checkout.as_mut() {
                 match verify_server_version_before_login(host, &selected_origin).await {
                     Ok(probe) => {
+                        if let Some(ref probe) = probe
+                            && let Ok(rebuilt) =
+                                SignInFlow::for_probe(selected_origin.clone(), probe)
+                        {
+                            flow = rebuilt;
+                        }
                         probed = probe;
                         Ok(())
                     }
@@ -309,6 +317,7 @@ impl MobileShellView {
                 Some(locale.strings().server_invalid_url_error.to_string());
             return;
         };
+        let selected_captcha = selected.captcha_required();
         let selected_id = selected.id;
         let already_verified = self.state.cloud.server_versions.contains_key(&selected_id);
         let Some(req_gen) = self.state.cloud.begin_cloud_request() else {
@@ -329,6 +338,7 @@ impl MobileShellView {
             return;
         };
         flow.cancel();
+        flow = SignInFlow::new(selected_origin.clone(), selected_captcha);
 
         let session_gen = self.state.cloud.sign_in_session_gen;
         cx.spawn(async move |view, cx| {
