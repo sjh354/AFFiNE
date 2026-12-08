@@ -389,8 +389,10 @@ fn page_information_edits_tags_and_closes_on_escape_or_link_navigation() {
     assert!(!app.contains("desktop.inspector.tag.input"));
     app.set_query("", "Roadmapp");
     app.key("backspace");
-    app.key("ctrl-k");
-    app.update(|shell, _, _| assert!(!shell.state.quick_search.open));
+    for shortcut in ["ctrl-k", "cmd-k"] {
+        app.key(shortcut);
+        app.update(|shell, _, _| assert!(!shell.state.quick_search.open, "{shortcut}"));
+    }
     app.key("down");
     app.key("enter");
     assert_eq!(app.doc_tags("doc-sync"), ["rust", "release", "Roadmap"]);
@@ -405,23 +407,16 @@ fn page_information_edits_tags_and_closes_on_escape_or_link_navigation() {
     app.key("escape");
     assert!(!app.contains("desktop.header.dialog"));
 
-    for (id, target) in [
-        ("desktop.header.info.backlink.doc-arch", "doc-arch"),
-        ("desktop.header.info.outgoing.doc-sync", "doc-sync"),
-    ] {
+    for (kind, target) in [("backlink", "doc-arch"), ("outgoing", "doc-sync")] {
         app.open_page_information();
-        let kind = if target == "doc-arch" {
-            "backlink"
-        } else {
-            "outgoing"
-        };
+        let id = format!("desktop.header.info.{kind}.{target}");
         let header = format!("desktop.header.info.links.{kind}");
         app.click(&header);
-        assert!(!app.contains(id));
+        assert!(!app.contains(&id));
         app.key("space");
-        assert!(app.contains(id));
+        assert!(app.contains(&id));
         app.click("desktop.header.info.tag.add");
-        app.click(id);
+        app.click(&id);
         assert!(!app.contains("desktop.header.dialog"), "{id}");
         assert_eq!(app.route(), DesktopRoute::Doc(target.into()), "{id}");
     }

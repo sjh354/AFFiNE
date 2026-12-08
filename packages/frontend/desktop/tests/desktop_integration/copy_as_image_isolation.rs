@@ -130,7 +130,8 @@ impl ShellHarness {
 #[test]
 fn floating_sidebar_does_not_pollute_copy_as_image_export() -> Result<()> {
     let shell = ShellHarness::new(980, 700)?;
-    shell.key("ctrl-/")?;
+    let is_mac = shell.shell(|_, _, cx| cx.platform_info().is_mac())?;
+    shell.key(if is_mac { "cmd-/" } else { "ctrl-/" })?;
 
     let pane_id = shell.shell(|view, _, _| view.state.split.active().id)?;
     shell.shell(|view, window, cx| {

@@ -174,11 +174,69 @@ impl ServerRegistry {
         }
         let origin = self.validate_endpoint(raw)?;
         let probe = port.probe(&origin).await?;
-        ensure_supported_server_version(&probe.version)?;
-        let _ = self.add_self_hosted_server(id, origin.as_str(), None)?;
+        let _ = self.add_probed_self_hosted_server(id, origin.as_str(), &probe)?;
         let pos = self.servers.len() - 1;
-        self.servers[pos].apply_probe(&probe);
         Ok((probe, &self.servers[pos]))
+    }
+
+    /// Add a self-hosted server from a completed probe, recording its capabilities, captcha gate,
+    /// and verified config.
+    pub fn add_probed_self_hosted_server(
+        &mut self,
+        id: impl Into<String>,
+        base_url: &str,
+        probe: &ServerProbe,
+    ) -> ClientResult<&ServerEntry> {
+        ensure_supported_server_version(&probe.version)?;
+        let _ = self.add_self_hosted_server(id, base_url, None)?;
+        let pos = self.servers.len() - 1;
+        self.servers[pos].apply_probe(probe);
+        Ok(&self.servers[pos])
+    }
+
+    /// Store the capabilities, captcha gate, and verified config from `probe` on `server_id` when
+    /// it exists and its version is supported.
+    pub fn record_probe(&mut self, server_id: &str, probe: &ServerProbe) -> bool {
+        if ensure_supported_server_version(&probe.version).is_err() {
+            return false;
+        }
+        let Some(entry) = self.servers.iter_mut().find(|s| s.id == server_id) else {
+            return false;
+        };
+        entry.apply_probe(probe);
+        true
+    }
+
+    /// Copy cached probe fields from `previous` entries whose `id` and `base_url` match, and
+    /// re-add self-hosted entries when this registry permits them.
+    pub fn preserve_entries_from(&mut self, previous: &[ServerEntry]) {
+        for entry in previous {
+            if entry.built_in {
+                if let Some(target) = self
+                    .servers
+                    .iter_mut()
+                    .find(|s| s.id == entry.id && s.base_url.eq_ignore_ascii_case(&entry.base_url))
+                {
+                    target.capabilities = entry.capabilities;
+                    target.captcha_required = entry.captcha_required;
+                    if entry.config.is_some() {
+                        target.config = entry.config.clone();
+                    }
+                }
+                continue;
+            }
+            if !self.can_add_self_hosted() {
+                continue;
+            }
+            if self
+                .add_self_hosted_server(entry.id.clone(), &entry.base_url, entry.config.clone())
+                .is_ok()
+                && let Some(added) = self.servers.last_mut()
+            {
+                added.capabilities = entry.capabilities;
+                added.captcha_required = entry.captcha_required;
+            }
+        }
     }
 
     pub fn list(&self) -> &[ServerEntry] {
@@ -764,5 +822,54 @@ mod tests {
         assert_eq!(legacy.cached_capabilities(), None);
         assert_eq!(legacy.captcha_required, None);
         assert!(!legacy.captcha_required());
+    }
+
+    #[test]
+    fn record_probe_and_preserve_entries_retain_capabilities_and_captcha_flag() {
+        let caps = ServerCapabilities {
+            deployment: crate::remote::ServerDeployment::Cloud,
+            has_payment: true,
+        };
+        let official_probe = ServerProbe {
+            name: "AFFiNE Cloud".into(),
+            version: "0.28.0".into(),
+            captcha_required: true,
+            capabilities: Some(caps),
+            config: Some(serde_json::json!({ "name": "AFFiNE Cloud" })),
+        };
+        let self_caps = ServerCapabilities {
+            deployment: crate::remote::ServerDeployment::Selfhosted,
+            has_payment: false,
+        };
+        let self_probe = ServerProbe {
+            name: "Team".into(),
+            version: "0.28.0".into(),
+            captcha_required: true,
+            capabilities: Some(self_caps),
+            config: Some(serde_json::json!({ "name": "Team" })),
+        };
+
+        let mut desktop = ServerRegistry::new(PlatformKind::Desktop, "https://app.affine.pro");
+        assert!(desktop.record_probe(DEFAULT_CLOUD_SERVER_ID, &official_probe));
+        assert!(!desktop.record_probe("missing", &official_probe));
+        desktop
+            .add_probed_self_hosted_server("team", "https://team.example.com", &self_probe)
+            .unwrap();
+
+        let mut android = ServerRegistry::for_channel(PlatformKind::Android, BuildChannel::Stable);
+        android.preserve_entries_from(desktop.list());
+        let android_official = android.get(DEFAULT_CLOUD_SERVER_ID).unwrap();
+        assert_eq!(android_official.cached_capabilities(), Some(&caps));
+        assert!(android_official.captcha_required());
+        let android_team = android.get("team").unwrap();
+        assert_eq!(android_team.cached_capabilities(), Some(&self_caps));
+        assert!(android_team.captcha_required());
+
+        let mut canary = ServerRegistry::for_channel(PlatformKind::Android, BuildChannel::Canary);
+        canary.preserve_entries_from(android.list());
+        let canary_official = canary.get(DEFAULT_CLOUD_SERVER_ID).unwrap();
+        assert_eq!(canary_official.cached_capabilities(), None);
+        assert!(!canary_official.captcha_required());
+        assert!(canary.get("team").unwrap().captcha_required());
     }
 }

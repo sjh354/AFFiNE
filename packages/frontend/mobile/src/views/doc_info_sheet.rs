@@ -67,6 +67,12 @@ impl MobileAppState {
 /// One read-only `(id, icon, label, value)` row of the sheet.
 pub(crate) type InfoRow = (&'static str, IconDef, &'static str, String);
 
+/// Format Unix milliseconds using the host UTC offset in minutes.
+fn format_local_ms(ms: i64, utc_offset_minutes: i32) -> String {
+    let offset_ms = i64::from(utc_offset_minutes).saturating_mul(60_000);
+    format_utc_ms(ms.saturating_add(offset_ms))
+}
+
 /// Time rows of the document info of `doc_id`, in display order.
 pub(crate) fn doc_info_times(state: &MobileAppState, doc_id: &str) -> Vec<InfoRow> {
     let strings = state.locale().strings();
@@ -78,7 +84,7 @@ pub(crate) fn doc_info_times(state: &MobileAppState, doc_id: &str) -> Vec<InfoRo
             "mobile.sheet.doc_info.created",
             icons::DATE_TIME,
             strings.doc_info_created,
-            format_utc_ms(created),
+            format_local_ms(created, state.utc_offset_minutes),
         ));
     }
     if let Some(updated) = state
@@ -89,7 +95,7 @@ pub(crate) fn doc_info_times(state: &MobileAppState, doc_id: &str) -> Vec<InfoRo
             "mobile.sheet.doc_info.updated",
             icons::EDIT,
             strings.doc_info_updated,
-            format_utc_ms(updated),
+            format_local_ms(updated, state.utc_offset_minutes),
         ));
     }
     times
@@ -612,6 +618,37 @@ mod tests {
                 shown,
                 [shown_created, shown_updated],
                 "{created} / {updated}"
+            );
+        }
+    }
+
+    #[test]
+    fn doc_info_times_apply_positive_and_negative_utc_offsets_across_day_boundaries() {
+        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        // 2025-11-21 02:30 UTC and 2025-11-24 21:45 UTC
+        let created_utc = 1_763_692_200_000;
+        let updated_utc = 1_764_020_700_000;
+        {
+            let ws = state.active_workspace_mut();
+            ws.doc_created_ms.insert("doc-arch".into(), created_utc);
+            if let Some(doc) = ws.doc_mut("doc-arch") {
+                doc.updated_at_ms = updated_utc;
+            }
+        }
+        for (offset, expected_created, expected_updated) in [
+            (0, "2025-11-21 02:30", "2025-11-24 21:45"),
+            (330, "2025-11-21 08:00", "2025-11-25 03:15"),
+            (-300, "2025-11-20 21:30", "2025-11-24 16:45"),
+        ] {
+            state.utc_offset_minutes = offset;
+            let shown: Vec<String> = doc_info_times(&state, "doc-arch")
+                .into_iter()
+                .map(|(_, _, _, value)| value)
+                .collect();
+            assert_eq!(
+                shown,
+                [expected_created, expected_updated],
+                "offset={offset}"
             );
         }
     }

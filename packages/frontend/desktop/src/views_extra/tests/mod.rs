@@ -254,7 +254,8 @@ fn trash_confirmation_blocks_shortcuts_and_escape_leaves_the_trash_unchanged() {
         assert_eq!(app.root_update(), before);
         assert!(app.contains(&format!("desktop.trash.row.{id}")));
     }
-    app.key("ctrl-k");
+    let is_mac = app.update(|_, _, cx| cx.platform_info().is_mac());
+    app.key(if is_mac { "cmd-k" } else { "ctrl-k" });
     app.update(|shell, _, _| assert!(shell.state.quick_search.open));
 }
 

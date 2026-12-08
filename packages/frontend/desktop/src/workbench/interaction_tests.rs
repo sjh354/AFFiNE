@@ -164,7 +164,8 @@ impl Workbench {
 fn quick_search_handles_the_first_key_after_focus_moves() {
     let app = Workbench::new(1100, 780);
     let page = app.doc_update("doc-arch");
-    app.key("ctrl-k");
+    let is_mac = app.shell(|_, _, cx| cx.platform_info().is_mac());
+    app.key(if is_mac { "cmd-k" } else { "ctrl-k" });
     let dispatch_after_focus_moves = |key| {
         app.shell(|view, window, cx| {
             window.focus(&view.focus_handle, cx);
@@ -194,27 +195,27 @@ fn quick_search_handles_the_first_key_after_focus_moves() {
 #[test]
 fn command_k_searches_with_a_caret_and_opens_the_link_field_with_selected_text() {
     let app = Workbench::new(1100, 780);
-    for shortcut in ["ctrl-k", "cmd-k"] {
-        app.focus_paragraph(false);
-        app.key(shortcut);
-        app.shell(|view, window, _| {
-            assert!(view.state.quick_search.open);
-            assert!(view.quick_search_focus.is_focused(window));
-        });
-        app.key("escape");
-        app.focus_paragraph(true);
-        app.key(shortcut);
-        app.shell(|view, window, _| {
-            assert!(!view.state.quick_search.open);
-            assert!(
-                window
-                    .frame_snapshot()
-                    .elements
-                    .contains_key("overlay.format_toolbar.link_input")
-            );
-        });
-        app.key("escape");
-    }
+    let is_mac = app.shell(|_, _, cx| cx.platform_info().is_mac());
+    let shortcut = if is_mac { "cmd-k" } else { "ctrl-k" };
+    app.focus_paragraph(false);
+    app.key(shortcut);
+    app.shell(|view, window, _| {
+        assert!(view.state.quick_search.open);
+        assert!(view.quick_search_focus.is_focused(window));
+    });
+    app.key("escape");
+    app.focus_paragraph(true);
+    app.key(shortcut);
+    app.shell(|view, window, _| {
+        assert!(!view.state.quick_search.open);
+        assert!(
+            window
+                .frame_snapshot()
+                .elements
+                .contains_key("overlay.format_toolbar.link_input")
+        );
+    });
+    app.key("escape");
 }
 
 #[test]
@@ -466,7 +467,8 @@ fn workbench_shortcuts_and_sidebar_use_the_selected_default_mode() {
 #[test]
 fn floating_sidebar_resizes_and_recovers_hover_after_vertical_exit() {
     let app = Workbench::new(1280, 800);
-    app.key("ctrl-/");
+    let is_mac = app.shell(|_, _, cx| cx.platform_info().is_mac());
+    app.key(if is_mac { "cmd-/" } else { "ctrl-/" });
     let top = super::topbar::APP_TABS_HEIGHT + super::topbar::HEADER_HEIGHT;
     let move_to = |x, y, pressed_button| {
         app.window
@@ -785,13 +787,13 @@ mod favorite_folder {
         app.focus_paragraph(false);
         app.key("alt-s");
         assert_eq!(current_mode(), DocViewMode::Edgeless);
-        for shortcut in ["cmd-,", "ctrl-,"] {
-            app.key(shortcut);
-            app.shell(|view, _, _| assert_eq!(view.state.modal, Some(DesktopModal::Settings)));
-            app.key("alt-s");
-            assert_eq!(current_mode(), DocViewMode::Edgeless);
-            app.key("escape");
-        }
+        let is_mac = app.shell(|_, _, cx| cx.platform_info().is_mac());
+        let settings_shortcut = if is_mac { "cmd-," } else { "ctrl-," };
+        app.key(settings_shortcut);
+        app.shell(|view, _, _| assert_eq!(view.state.modal, Some(DesktopModal::Settings)));
+        app.key("alt-s");
+        assert_eq!(current_mode(), DocViewMode::Edgeless);
+        app.key("escape");
         app.shell(|view, window, cx| {
             view.state.navigate_active_pane(DesktopRoute::AllDocs);
             window.focus(&view.focus_handle, cx);
@@ -1686,6 +1688,18 @@ mod web_parity {
             });
         }
 
+        let before_held = app.shell(|view, _, _| view.state.store.visible_docs().len());
+        app.shell(|view, window, cx| {
+            let held = ui::KeyDownEvent {
+                keystroke: Keystroke::parse(primary).expect("key"),
+                is_held: true,
+                prefer_character_input: false,
+            };
+            view.handle_key_down(&held, window, cx);
+            assert!(window.default_prevented());
+            assert_eq!(view.state.store.visible_docs().len(), before_held);
+        });
+
         // Settings, Quick Search, collab overlays, and read-only workspaces gate the shortcut.
         app.shell(|view, window, cx| view.open_settings(window, cx));
         app.window.request_frame();
@@ -1707,13 +1721,13 @@ mod web_parity {
         });
         app.key("escape");
 
+        let before_collab = app.shell(|view, _, _| view.state.store.visible_docs().len());
         app.shell(|view, window, cx| {
             view.cloud.notifications.visible = true;
             view.create_new_doc(window, cx);
             cx.notify();
         });
         app.window.request_frame();
-        let before_collab = app.shell(|view, _, _| view.state.store.visible_docs().len());
         app.key(primary);
         app.shell(|view, _, _| {
             assert_eq!(view.state.store.visible_docs().len(), before_collab);
@@ -1738,5 +1752,70 @@ mod web_parity {
         });
         drop(ro_app);
         let _ = std::fs::remove_file(&ro_path);
+    }
+
+    #[test]
+    fn primary_workbench_shortcuts_gate_macos_ctrl_and_non_macos_cmd() {
+        for (spec, is_mac, expected) in [
+            ("cmd-k", true, true),
+            ("ctrl-k", true, false),
+            ("ctrl-k", false, true),
+            ("cmd-k", false, false),
+            ("cmd-,", true, true),
+            ("ctrl-,", true, false),
+            ("ctrl-,", false, true),
+            ("cmd-,", false, false),
+            ("cmd-/", true, true),
+            ("ctrl-/", true, false),
+            ("ctrl-/", false, true),
+            ("cmd-/", false, false),
+            ("cmd-[", true, true),
+            ("ctrl-[", true, false),
+            ("ctrl-[", false, true),
+            ("cmd-[", false, false),
+            ("cmd-]", true, true),
+            ("ctrl-]", true, false),
+            ("ctrl-]", false, true),
+            ("cmd-]", false, false),
+            ("cmd-n", true, true),
+            ("ctrl-n", true, false),
+            ("ctrl-n", false, true),
+            ("cmd-n", false, false),
+            ("cmd-ctrl-k", true, false),
+            ("cmd-shift-k", true, false),
+            ("cmd-alt-k", true, false),
+            ("ctrl-shift-k", false, false),
+            ("ctrl-alt-k", false, false),
+        ] {
+            let ks = Keystroke::parse(spec).expect("key");
+            assert_eq!(
+                is_primary_cmd(ks.modifiers, is_mac) && !ks.modifiers.alt && !ks.modifiers.shift,
+                expected,
+                "spec={spec} is_mac={is_mac}"
+            );
+        }
+
+        let app = Workbench::new(1280, 800);
+        let is_mac = app.shell(|_, _, cx| cx.platform_info().is_mac());
+        let primary = |mac_k: &'static str, win_k: &'static str| if is_mac { mac_k } else { win_k };
+        let non_primary =
+            |mac_k: &'static str, win_k: &'static str| if is_mac { win_k } else { mac_k };
+
+        let sidebar_before = app.shell(|view, _, _| view.state.sidebar.open);
+        app.key(non_primary("cmd-k", "ctrl-k"));
+        app.shell(|view, _, _| assert!(!view.state.quick_search.open));
+        app.key(non_primary("cmd-,", "ctrl-,"));
+        app.shell(|view, _, _| assert_eq!(view.state.modal, None));
+        app.key(non_primary("cmd-/", "ctrl-/"));
+        app.shell(|view, _, _| assert_eq!(view.state.sidebar.open, sidebar_before));
+
+        app.key(primary("cmd-k", "ctrl-k"));
+        app.shell(|view, _, _| assert!(view.state.quick_search.open));
+        app.key("escape");
+        app.key(primary("cmd-,", "ctrl-,"));
+        app.shell(|view, _, _| assert_eq!(view.state.modal, Some(DesktopModal::Settings)));
+        app.key("escape");
+        app.key(primary("cmd-/", "ctrl-/"));
+        app.shell(|view, _, _| assert_eq!(view.state.sidebar.open, !sidebar_before));
     }
 }

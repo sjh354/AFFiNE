@@ -526,21 +526,20 @@ impl DesktopShellView {
             cx.stop_propagation();
             return;
         }
-        if !(modifiers.platform || modifiers.control) || modifiers.alt || modifiers.shift {
+        let is_mac = cx.platform_info().is_mac();
+        if !is_primary_cmd(modifiers, is_mac) || modifiers.alt || modifiers.shift {
             return;
         }
-        let is_mac = cx.platform_info().is_mac();
         match key {
-            "n" if is_primary_cmd(modifiers, is_mac) => self.create_new_doc(window, cx),
-            "n" => return,
-            "/" => self.toggle_sidebar(cx),
-            "," => self.open_settings(window, cx),
-            "k" => {
-                self.open_search(window, cx);
+            "n" if event.is_held => {
                 window.prevent_default();
                 cx.stop_propagation();
                 return;
             }
+            "n" => self.create_new_doc(window, cx),
+            "/" => self.toggle_sidebar(cx),
+            "," => self.open_settings(window, cx),
+            "k" => self.open_search(window, cx),
             "[" => drop(self.state.split.active_mut().go_back()),
             "]" => drop(self.state.split.active_mut().go_forward()),
             _ => return,

@@ -21,13 +21,17 @@ use std::{
 use affine_client::{
     SignInStep,
     auth::CaptchaGate,
-    remote::{RemoteError, RemoteFuture, ServerProbe, ServerProbePort},
+    remote::{
+        CaptchaProof, LoginExchange, LoginMethod, LoginPreflight, OAuthStart, RefreshAttempt,
+        RemoteError, RemoteFuture, ServerCapabilities, ServerDeployment, ServerProbe,
+        ServerProbePort, SessionCredentials, SessionGrant, SessionInfo, SessionPort,
+    },
 };
 use affine_mobile::{
     MobileA11yAction, MobileLocale, MobileSheet, MobileShellView, NativeAuthAction,
     register_mobile_fonts, seed_showcase_state, state::MobileCloudHost,
 };
-use affine_store::CanonicalOrigin;
+use affine_store::{AccountScope, CanonicalOrigin};
 use serde_json::json;
 use ui::{
     Application, Bounds, HeadlessPlatform, WindowBounds, WindowHandle, WindowOptions, point,
@@ -888,7 +892,10 @@ impl ServerProbePort for OriginRoutingProbeHost {
                 name: "Captcha Server".to_owned(),
                 version: "0.28.0".to_owned(),
                 captcha_required: true,
-                capabilities: None,
+                capabilities: Some(ServerCapabilities {
+                    deployment: ServerDeployment::Selfhosted,
+                    has_payment: false,
+                }),
                 config: self.captcha_config.clone(),
             })));
         }
@@ -1024,7 +1031,7 @@ fn native_probe_checkout_contention_fails_closed_and_propagates_captcha() {
             vec![("https://captcha.example.com".to_owned(), true)],
             "first email dispatch must propagate probe captcha_required=true"
         );
-        // Subsequent retry uses cached probed_captcha_servers without re-probing.
+        // Subsequent retry uses cached `ServerEntry::captcha_required()` without re-probing.
         let err_event = json!({
             "type": "error",
             "command": "signIn",
@@ -1044,4 +1051,305 @@ fn native_probe_checkout_contention_fails_closed_and_propagates_captcha() {
             "cached retry must preserve captcha_required=true"
         );
     }
+}
+
+#[test]
+fn native_email_captcha_uses_cached_server_entry_or_legacy_fallback_and_probe() {
+    let _guard = dispatch_guard();
+    let _ = take_dispatches();
+    let _ = take_email_captchas();
+
+    // 1. Cached ServerEntry from probe_and_add (with capabilities + captcha_required=Some(true) and
+    // verified version) propagates captcha_required=true without raw "Captcha" config or re-probe.
+    let mut cached_state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+    let mut probe_host = OriginRoutingProbeHost {
+        calls: Arc::new(AtomicUsize::new(0)),
+        hang_origin: "https://unused-hang.example.com".to_owned(),
+        hang_pending: PendingReply::new(),
+        captcha_config: Some(json!({ "name": "Captcha Server" })),
+    };
+    cached_state
+        .cloud
+        .server_url_field
+        .set("https://captcha.example.com");
+    let cached_id = ui::block_on(cached_state.probe_and_add_server_with_port(&mut probe_host, 0.0))
+        .expect("probe and add captcha server");
+    assert_eq!(
+        cached_state
+            .cloud
+            .registry
+            .get(&cached_id)
+            .map(|e| e.captcha_required()),
+        Some(true)
+    );
+    cached_state.cloud.email_field.set("lin@example.com");
+    cached_state.open_sign_in_sheet(None, None, None, 0.0);
+    cached_state.settle_animations(500.0);
+
+    let probe_calls_cached = Arc::new(AtomicUsize::new(0));
+    let app_cached = TestApp::launch_with_state(390, 844, cached_state);
+    app_cached.update(|v, _| {
+        v.set_native_auth_dispatch(record_dispatch);
+        v.set_cloud_host(Box::new(OriginRoutingProbeHost {
+            calls: Arc::clone(&probe_calls_cached),
+            hang_origin: "https://unused-hang.example.com".to_owned(),
+            hang_pending: PendingReply::new(),
+            captcha_config: None,
+        }));
+    });
+    app_cached.click_id("mobile.sheet.sign_in.continue_btn");
+    assert_eq!(probe_calls_cached.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        take_email_captchas(),
+        vec![("https://captcha.example.com".to_owned(), true)]
+    );
+
+    // 2. Legacy ServerEntry (`capabilities: None`, `captcha_required: None`) defaults to false
+    // until probed, then propagates probe.captcha_required.
+    let mut legacy_state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+    let legacy_entry: affine_client::ServerEntry = serde_json::from_value(json!({
+        "id": "legacy-srv",
+        "baseUrl": "https://unsupported-b.example.com",
+        "isSelfHosted": true,
+        "builtIn": false,
+        "config": { "version": "0.28.0" }
+    }))
+    .unwrap();
+    assert_eq!(legacy_entry.cached_capabilities(), None);
+    assert!(!legacy_entry.captcha_required());
+
+    legacy_state
+        .cloud
+        .registry
+        .add_self_hosted_server(
+            &legacy_entry.id,
+            &legacy_entry.base_url,
+            legacy_entry.config,
+        )
+        .unwrap();
+    legacy_state.cloud.select_server("legacy-srv");
+    legacy_state.cloud.email_field.set("lin@example.com");
+    legacy_state.open_sign_in_sheet(None, None, None, 0.0);
+    legacy_state.settle_animations(500.0);
+
+    let app_legacy = TestApp::launch_with_state(390, 844, legacy_state);
+    app_legacy.update(|v, _| {
+        v.set_native_auth_dispatch(record_dispatch);
+    });
+    app_legacy.click_id("mobile.sheet.sign_in.continue_btn");
+    assert_eq!(
+        take_email_captchas(),
+        vec![("https://unsupported-b.example.com".to_owned(), false)]
+    );
+}
+
+struct FallbackSessionProbeHost {
+    probe_calls: Arc<AtomicUsize>,
+    send_code_calls: Arc<AtomicUsize>,
+}
+
+impl ServerProbePort for FallbackSessionProbeHost {
+    fn probe<'a>(&'a mut self, _origin: &'a CanonicalOrigin) -> RemoteFuture<'a, ServerProbe> {
+        self.probe_calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(ready(Ok(ServerProbe {
+            name: "Captcha Fallback".to_owned(),
+            version: "0.28.0".to_owned(),
+            captcha_required: true,
+            capabilities: Some(ServerCapabilities {
+                deployment: ServerDeployment::Selfhosted,
+                has_payment: false,
+            }),
+            config: Some(json!({ "name": "Captcha Fallback" })),
+        })))
+    }
+}
+
+impl SessionPort for FallbackSessionProbeHost {
+    fn preflight<'a>(
+        &'a mut self,
+        _origin: &'a CanonicalOrigin,
+        _login: &'a str,
+        _captcha: Option<CaptchaProof>,
+    ) -> RemoteFuture<'a, LoginPreflight> {
+        Box::pin(ready(Ok(LoginPreflight {
+            attempt_id: "preflight-fallback".to_owned(),
+            methods: vec![LoginMethod::VerificationCode],
+        })))
+    }
+
+    fn send_verification_code<'a>(
+        &'a mut self,
+        _origin: &'a CanonicalOrigin,
+        _login: &'a str,
+        _captcha: Option<CaptchaProof>,
+    ) -> RemoteFuture<'a, String> {
+        self.send_code_calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(ready(Ok("attempt-code".to_owned())))
+    }
+
+    fn send_magic_link<'a>(
+        &'a mut self,
+        _origin: &'a CanonicalOrigin,
+        _login: &'a str,
+        _client_nonce: Option<&'a str>,
+        _captcha: Option<CaptchaProof>,
+    ) -> RemoteFuture<'a, ()> {
+        Box::pin(ready(Ok(())))
+    }
+
+    fn start_oauth<'a>(
+        &'a mut self,
+        origin: &'a CanonicalOrigin,
+        provider: &'a str,
+        _redirect_uri: &'a str,
+    ) -> RemoteFuture<'a, OAuthStart> {
+        Box::pin(ready(Ok(OAuthStart {
+            authorization_url: format!("{}/oauth/{provider}", origin.as_str()),
+            state: "st-fallback".to_owned(),
+        })))
+    }
+
+    fn exchange<'a>(
+        &'a mut self,
+        origin: &'a CanonicalOrigin,
+        _exchange: LoginExchange,
+    ) -> RemoteFuture<'a, SessionGrant> {
+        Box::pin(ready(Ok(SessionGrant {
+            scope: AccountScope {
+                origin: origin.clone(),
+                user_id: "u-fallback".to_owned(),
+            },
+            session: SessionInfo {
+                id: "s-fallback".to_owned(),
+                device_name: None,
+                expires_at_ms: None,
+            },
+            credentials: SessionCredentials::Tokens {
+                access_token: "acc-fallback".to_owned(),
+                refresh_token: "ref-fallback".to_owned(),
+                access_expires_at_ms: Some(1_900_000_000_000),
+            },
+        })))
+    }
+
+    fn refresh<'a>(
+        &'a mut self,
+        _scope: &'a AccountScope,
+        _attempt: RefreshAttempt,
+    ) -> RemoteFuture<'a, SessionGrant> {
+        Box::pin(ready(Err(RemoteError::SessionExpired)))
+    }
+
+    fn sign_out<'a>(
+        &'a mut self,
+        _scope: &'a AccountScope,
+        _session_id: &'a str,
+    ) -> RemoteFuture<'a, ()> {
+        Box::pin(ready(Ok(())))
+    }
+
+    fn sessions<'a>(&'a mut self, _scope: &'a AccountScope) -> RemoteFuture<'a, Vec<SessionInfo>> {
+        Box::pin(ready(Ok(Vec::new())))
+    }
+}
+
+impl MobileCloudHost for FallbackSessionProbeHost {
+    fn probe_port(&mut self) -> Option<&mut dyn ServerProbePort> {
+        Some(self)
+    }
+
+    fn session_port(&mut self) -> Option<&mut dyn SessionPort> {
+        Some(self)
+    }
+}
+
+#[test]
+fn add_server_ui_and_fallback_email_submit_persist_probe_and_enter_captcha() {
+    // 1. Adding a self-hosted server through the UI persists capabilities and captcha_required.
+    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+    assert!(state.open_add_server_sheet(None, 0.0));
+    state
+        .cloud
+        .server_url_field
+        .set("https://captcha.example.com");
+    state.settle_animations(500.0);
+
+    let add_calls = Arc::new(AtomicUsize::new(0));
+    let app = TestApp::launch_with_state(390, 844, state);
+    app.update(|v, _| {
+        v.set_cloud_host(Box::new(OriginRoutingProbeHost {
+            calls: Arc::clone(&add_calls),
+            hang_origin: "https://unused-hang.example.com".to_owned(),
+            hang_pending: PendingReply::new(),
+            captcha_config: Some(json!({ "name": "Captcha Server" })),
+        }));
+    });
+    app.click_id("mobile.sheet.add_server.connect_btn");
+    app.platform.run_until_parked();
+    assert_eq!(add_calls.load(Ordering::SeqCst), 1);
+    app.read(|v| {
+        let entry = v
+            .state
+            .cloud
+            .selected_server_entry()
+            .expect("added server entry");
+        assert_eq!(entry.base_url, "https://captcha.example.com");
+        assert_eq!(
+            entry.cached_capabilities(),
+            Some(&ServerCapabilities {
+                deployment: ServerDeployment::Selfhosted,
+                has_payment: false,
+            })
+        );
+        assert_eq!(entry.captcha_required, Some(true));
+        assert!(entry.captcha_required());
+    });
+
+    // 2. First email submission on an unprobed server (SessionPort path) rebuilds SignInFlow from
+    // the pre-login probe, enters SolvingCaptcha, and caches capabilities on ServerEntry.
+    let mut fallback_state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+    fallback_state
+        .cloud
+        .registry
+        .add_self_hosted_server("unprobed", "https://captcha.example.com", None)
+        .unwrap();
+    fallback_state.cloud.select_server("unprobed");
+    fallback_state.cloud.email_field.set("lin@example.com");
+    fallback_state.open_sign_in_sheet(None, None, None, 0.0);
+    fallback_state.settle_animations(500.0);
+
+    let probe_calls = Arc::new(AtomicUsize::new(0));
+    let send_code_calls = Arc::new(AtomicUsize::new(0));
+    let app_fallback = TestApp::launch_with_state(390, 844, fallback_state);
+    app_fallback.update(|v, _| {
+        v.set_cloud_host(Box::new(FallbackSessionProbeHost {
+            probe_calls: Arc::clone(&probe_calls),
+            send_code_calls: Arc::clone(&send_code_calls),
+        }));
+    });
+    app_fallback.click_id("mobile.sheet.sign_in.continue_btn");
+    app_fallback.platform.run_until_parked();
+    assert_eq!(probe_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(send_code_calls.load(Ordering::SeqCst), 0);
+    app_fallback.read(|v| {
+        assert!(matches!(
+            v.state.cloud.sign_in_step(),
+            Some(SignInStep::SolvingCaptcha { .. })
+        ));
+        let entry = v
+            .state
+            .cloud
+            .registry
+            .get("unprobed")
+            .expect("unprobed entry");
+        assert_eq!(
+            entry.cached_capabilities(),
+            Some(&ServerCapabilities {
+                deployment: ServerDeployment::Selfhosted,
+                has_payment: false,
+            })
+        );
+        assert_eq!(entry.captcha_required, Some(true));
+        assert!(entry.captcha_required());
+    });
 }

@@ -13,16 +13,17 @@ use std::{
 };
 
 use affine_client::{
-    AccountAccess, AuthError, CredentialVault, EnableCloudPhase, HostKind, PlatformKind, Scope,
-    SignInStep, SignOutChoice, SignOutGuard, SwitchCommit, VaultError, WorkspaceSyncStatus,
+    AccountAccess, AuthError, CredentialVault, DEFAULT_CLOUD_SERVER_ID, EnableCloudPhase, HostKind,
+    PlatformKind, Scope, SignInStep, SignOutChoice, SignOutGuard, SwitchCommit, VaultError,
+    WorkspaceSyncStatus,
     auth::{AccountCredentials, SignOutProgress, VaultFuture},
     enable_cloud::{EnableCloudSnapshot, RootCheck, TargetView, seed_root_update},
     remote::{
         AccountProfile, AuthorizedBlobSource, BlobPort, BlobReceipt, BlobReceiptKind, CaptchaProof,
         CatalogPort, DocumentPeer, LoginExchange, LoginMethod, LoginPreflight, OAuthStart,
         PeerInput, PeerTransportAction, PushUpdate, Quota, RefreshAttempt, RemoteError,
-        RemoteFuture, RemoteResult, RemoteWorkspace, ServerProbe, ServerProbePort,
-        SessionCredentials, SessionGrant, SessionInfo, SessionPort,
+        RemoteFuture, RemoteResult, RemoteWorkspace, ServerCapabilities, ServerDeployment,
+        ServerProbe, ServerProbePort, SessionCredentials, SessionGrant, SessionInfo, SessionPort,
     },
 };
 use affine_mobile::{
@@ -328,6 +329,112 @@ fn server_registry_enforces_f3_on_web_and_android_https_rules() {
     let mut probe = MockProbePort;
     let added_id = block_on(state.probe_and_add_server_with_port(&mut probe, 40.0)).unwrap();
     assert_eq!(state.cloud.selected_server_id, added_id);
+    let added_entry = state
+        .cloud
+        .registry
+        .get(&added_id)
+        .expect("added server entry");
+    assert!(!added_entry.captcha_required());
+    assert_eq!(added_entry.captcha_required, Some(false));
+}
+
+#[test]
+fn set_platform_and_channel_and_ensure_sign_in_flow_preserve_typed_probe_fields() {
+    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+    state
+        .cloud
+        .set_platform_and_channel(PlatformKind::Desktop, MobileReleaseChannel::Stable);
+    let official_caps = ServerCapabilities {
+        deployment: ServerDeployment::Cloud,
+        has_payment: true,
+    };
+    assert!(state.cloud.registry.record_probe(
+        DEFAULT_CLOUD_SERVER_ID,
+        &ServerProbe {
+            name: "AFFiNE Cloud".into(),
+            version: "0.28.0".into(),
+            captcha_required: true,
+            capabilities: Some(official_caps),
+            config: Some(serde_json::json!({ "name": "AFFiNE Cloud" })),
+        },
+    ));
+    let self_caps = ServerCapabilities {
+        deployment: ServerDeployment::Selfhosted,
+        has_payment: false,
+    };
+    state
+        .cloud
+        .registry
+        .add_probed_self_hosted_server(
+            "team",
+            "https://team.example.com",
+            &ServerProbe {
+                name: "Team".into(),
+                version: "0.28.0".into(),
+                captcha_required: true,
+                capabilities: Some(self_caps),
+                config: Some(serde_json::json!({ "name": "Team" })),
+            },
+        )
+        .unwrap();
+
+    // Same official URL across Desktop -> Android retains cached fields on both official and
+    // self-hosted entries.
+    state
+        .cloud
+        .set_platform_and_channel(PlatformKind::Android, MobileReleaseChannel::Stable);
+    let official = state.cloud.registry.get(DEFAULT_CLOUD_SERVER_ID).unwrap();
+    assert_eq!(official.cached_capabilities(), Some(&official_caps));
+    assert!(official.captcha_required());
+    let team = state.cloud.registry.get("team").unwrap();
+    assert_eq!(team.cached_capabilities(), Some(&self_caps));
+    assert!(team.captcha_required());
+
+    // ensure_sign_in_flow uses entry.captcha_required() rather than config["turnstile"].
+    state.cloud.select_server("team");
+    state.cloud.sign_in_flow = None;
+    state.cloud.email_field.set("lin@example.com");
+    let mut code_port = MockSessionPort {
+        methods: vec![LoginMethod::VerificationCode],
+        ..Default::default()
+    };
+    block_on(state.submit_sign_in_email_with_port(&mut code_port, 1_000)).unwrap();
+    assert!(matches!(
+        state.cloud.sign_in_step(),
+        Some(SignInStep::SolvingCaptcha { .. })
+    ));
+
+    state
+        .cloud
+        .registry
+        .add_self_hosted_server(
+            "legacy-turnstile",
+            "https://legacy-turnstile.example.com",
+            Some(serde_json::json!({ "version": "0.28.0", "turnstile": true })),
+        )
+        .unwrap();
+    state.cloud.select_server("legacy-turnstile");
+    state.cloud.sign_in_flow = None;
+    block_on(state.submit_sign_in_email_with_port(&mut code_port, 2_000)).unwrap();
+    assert!(matches!(
+        state.cloud.sign_in_step(),
+        Some(SignInStep::EnteringCode { .. })
+    ));
+
+    // Switching channel changes official base URL (resetting official probe cache) while keeping
+    // self-hosted probe fields; switching to Web drops self-hosted entries per F3.
+    state
+        .cloud
+        .set_platform_and_channel(PlatformKind::Android, MobileReleaseChannel::Canary);
+    let canary_official = state.cloud.registry.get(DEFAULT_CLOUD_SERVER_ID).unwrap();
+    assert_eq!(canary_official.cached_capabilities(), None);
+    assert!(!canary_official.captcha_required());
+    assert!(state.cloud.registry.get("team").unwrap().captcha_required());
+
+    state
+        .cloud
+        .set_platform_and_channel(PlatformKind::Web, MobileReleaseChannel::Canary);
+    assert!(state.cloud.registry.get("team").is_none());
 }
 
 #[test]

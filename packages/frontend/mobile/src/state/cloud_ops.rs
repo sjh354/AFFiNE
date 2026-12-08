@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use affine_client::{
     AccountAccess, AuthError, ClientError, CredentialVault, DEFAULT_CLOUD_SERVER_ID, EnableCloud,
     ServerEntry, SignInStep, SignOutChoice, SignOutGuard, WorkspaceSyncStatus,
-    remote::{CaptchaProof, RemoteError, ServerProbePort, SessionGrant, SessionInfo, SessionPort},
+    remote::{CaptchaProof, ServerProbePort, SessionGrant, SessionInfo, SessionPort},
 };
 use affine_store::{AccountScope, CanonicalOrigin};
 
@@ -322,37 +322,22 @@ impl MobileAppState {
         port: &mut dyn ServerProbePort,
         now_ms: f64,
     ) -> Result<String, String> {
-        let locale = self.locale();
-        if !self.cloud.registry.can_add_self_hosted() {
-            return self
-                .apply_add_server_result(Err(ClientError::SelfHostedForbiddenOnWeb), now_ms);
-        }
         let raw = self.cloud.server_url_field.text.trim().to_string();
-        let origin = match self.cloud.registry.validate_endpoint(&raw) {
-            Ok(origin) => origin,
-            Err(err) => return self.apply_add_server_result(Err(err), now_ms),
-        };
-        let probe = match port.probe(&origin).await {
-            Ok(probe) => probe,
-            Err(err) => return self.apply_add_server_result(Err(ClientError::Remote(err)), now_ms),
-        };
-        if !is_supported_server_version(&probe.version) {
-            return self.apply_add_server_result(
-                Err(ClientError::Remote(RemoteError::UnsupportedServerVersion)),
-                now_ms,
-            );
-        }
         let id = self.next_self_hosted_server_id();
-        let version = probe.version.clone();
         let res = self
             .cloud
             .registry
-            .add_self_hosted_server(&id, origin.as_str(), probe.config)
-            .map(|entry| entry.id.clone());
-        let added = self.apply_add_server_result(res, now_ms)?;
-        self.cloud.record_server_version(&added, version);
-        let _ = locale;
-        Ok(added)
+            .probe_and_add(port, &id, &raw)
+            .await
+            .map(|(probe, entry)| (probe.version, entry.id.clone()));
+        match res {
+            Ok((version, entry_id)) => {
+                let added = self.apply_add_server_result(Ok(entry_id), now_ms)?;
+                self.cloud.record_server_version(&added, version);
+                Ok(added)
+            }
+            Err(err) => self.apply_add_server_result(Err(err), now_ms),
+        }
     }
 
     pub(crate) fn next_self_hosted_server_id(&self) -> String {

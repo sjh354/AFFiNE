@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use affine_client::{
-    AuthError, ClientError, SignInStep,
+    AuthError, ClientError, SignInFlow, SignInStep,
     remote::{CaptchaProof, RemoteError, ServerProbe, SessionInfo},
 };
 use affine_store::{AccountScope, CanonicalOrigin};
@@ -58,26 +58,11 @@ async fn verify_server_version_before_login(
     Ok(Some(probe))
 }
 
-fn config_requires_captcha(config: &serde_json::Value) -> bool {
-    config.get("turnstile").is_some()
-        || config
-            .get("features")
-            .and_then(|v| v.as_array())
-            .is_some_and(|features| features.iter().any(|f| f.as_str() == Some("Captcha")))
-}
-
-fn probe_requires_captcha(probe: &ServerProbe) -> bool {
-    probe.captcha_required || probe.config.as_ref().is_some_and(config_requires_captcha)
-}
-
-fn selected_server_captcha(
-    state: &crate::MobileAppState,
-    native_auth: &crate::native_auth::NativeAuth,
-) -> bool {
-    state.cloud.selected_server_entry().is_some_and(|entry| {
-        native_auth.probed_captcha_servers.contains(&entry.id)
-            || entry.config.as_ref().is_some_and(config_requires_captcha)
-    })
+fn selected_server_captcha(state: &crate::MobileAppState) -> bool {
+    state
+        .cloud
+        .selected_server_entry()
+        .is_some_and(affine_client::ServerEntry::captcha_required)
 }
 
 impl MobileShellView {
@@ -133,19 +118,12 @@ impl MobileShellView {
             };
             drop(checkout);
             let _ = view.update(cx, |shell, cx| {
-                let mut probed_captcha = false;
                 if let Ok(Some(probe)) = &probe_res {
                     shell
                         .state
                         .cloud
                         .record_server_version(&selected_id, probe.version.clone());
-                    if probe_requires_captcha(probe) {
-                        probed_captcha = true;
-                        shell
-                            .native_auth
-                            .probed_captcha_servers
-                            .insert(selected_id.clone());
-                    }
+                    shell.state.cloud.registry.record_probe(&selected_id, probe);
                 }
                 if shell.finish_native_auth_probe(&selected_origin, probe_gen, session_gen) {
                     match probe_res {
@@ -158,8 +136,7 @@ impl MobileShellView {
                             );
                         }
                         Ok(_) | Err(_) => {
-                            let resolved_captcha = probed_captcha
-                                || selected_server_captcha(&shell.state, &shell.native_auth);
+                            let resolved_captcha = selected_server_captcha(&shell.state);
                             let action = match action {
                                 NativeAuthAction::Email {
                                     email,
@@ -232,13 +209,13 @@ impl MobileShellView {
 
         let session_gen = self.state.cloud.sign_in_session_gen;
         cx.spawn(async move |view, cx| {
-            let mut probed_version = None;
+            let mut probed: Option<ServerProbe> = None;
             let version_check = if already_verified {
                 Ok(())
             } else if let Some(host) = checkout.as_mut() {
                 match verify_server_version_before_login(host, &selected_origin).await {
                     Ok(probe) => {
-                        probed_version = probe.map(|p| p.version);
+                        probed = probe;
                         Ok(())
                     }
                     Err(RemoteError::UnsupportedServerVersion) => Err(locale
@@ -254,7 +231,7 @@ impl MobileShellView {
                 Err(msg) => Err(msg),
                 Ok(()) => match checkout.as_mut().and_then(|h| h.session_port()) {
                     Some(port) => flow
-                        .start_oauth(port, provider.id(), "affine://auth-callback")
+                        .start_oauth(port, provider.id(), "")
                         .await
                         .map_err(|e| e.to_string()),
                     None => Err("Server port is not connected.".to_string()),
@@ -262,8 +239,16 @@ impl MobileShellView {
             };
             let _ = view.update(cx, |shell, cx| {
                 let is_current = shell.state.finish_sign_in_request(req_gen, session_gen);
-                if let Some(ver) = probed_version {
-                    shell.state.cloud.record_server_version(&selected_id, ver);
+                if let Some(probe) = probed {
+                    shell
+                        .state
+                        .cloud
+                        .record_server_version(&selected_id, probe.version.clone());
+                    shell
+                        .state
+                        .cloud
+                        .registry
+                        .record_probe(&selected_id, &probe);
                 }
                 if is_current {
                     if let Ok(ref url) = res
@@ -301,7 +286,7 @@ impl MobileShellView {
             return;
         }
         if self.uses_native_auth() {
-            let captcha_required = selected_server_captcha(&self.state, &self.native_auth);
+            let captcha_required = selected_server_captcha(&self.state);
             self.dispatch_native_auth_with_version_probe(
                 NativeAuthAction::Email {
                     email,
@@ -347,13 +332,19 @@ impl MobileShellView {
 
         let session_gen = self.state.cloud.sign_in_session_gen;
         cx.spawn(async move |view, cx| {
-            let mut probed_version = None;
+            let mut probed: Option<ServerProbe> = None;
             let version_check = if already_verified {
                 Ok(())
             } else if let Some(host) = checkout.as_mut() {
                 match verify_server_version_before_login(host, &selected_origin).await {
                     Ok(probe) => {
-                        probed_version = probe.map(|p| p.version);
+                        if let Some(ref probe) = probe
+                            && let Ok(rebuilt) =
+                                SignInFlow::for_probe(selected_origin.clone(), probe)
+                        {
+                            flow = rebuilt;
+                        }
+                        probed = probe;
                         Ok(())
                     }
                     Err(RemoteError::UnsupportedServerVersion) => {
@@ -380,8 +371,16 @@ impl MobileShellView {
             drop(checkout);
             let _ = view.update(cx, |shell, cx| {
                 let is_current = shell.state.finish_sign_in_request(req_gen, session_gen);
-                if let Some(ver) = probed_version {
-                    shell.state.cloud.record_server_version(&selected_id, ver);
+                if let Some(probe) = probed {
+                    shell
+                        .state
+                        .cloud
+                        .record_server_version(&selected_id, probe.version.clone());
+                    shell
+                        .state
+                        .cloud
+                        .registry
+                        .record_probe(&selected_id, &probe);
                 }
                 if is_current {
                     shell.state.cloud.sign_in_flow = Some(flow);
@@ -713,17 +712,19 @@ impl MobileShellView {
                         }
                         Ok(probe) => {
                             let id = shell.state.next_self_hosted_server_id();
-                            let version = probe.version.clone();
                             let add_res = shell
                                 .state
                                 .cloud
                                 .registry
-                                .add_self_hosted_server(&id, origin.as_str(), probe.config)
+                                .add_probed_self_hosted_server(&id, origin.as_str(), &probe)
                                 .map(|entry| entry.id.clone());
                             if let Ok(added_id) =
                                 shell.state.apply_add_server_result(add_res, now_ms)
                             {
-                                shell.state.cloud.record_server_version(&added_id, version);
+                                shell
+                                    .state
+                                    .cloud
+                                    .record_server_version(&added_id, probe.version);
                             }
                         }
                         Err(remote_err) => {
@@ -773,5 +774,132 @@ impl MobileShellView {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use affine_client::{
+        ServerEntry,
+        remote::{ServerCapabilities, ServerDeployment, ServerProbe, ServerProbePort},
+    };
+    use serde_json::json;
+    use ui_tokens::ThemeMode;
+
+    use super::selected_server_captcha;
+    use crate::{MobileLocale, showcase::seed_showcase_state};
+
+    struct StaticProbe(ServerProbe);
+
+    impl ServerProbePort for StaticProbe {
+        fn probe<'a>(
+            &'a mut self,
+            _origin: &'a affine_store::CanonicalOrigin,
+        ) -> affine_client::remote::RemoteFuture<'a, ServerProbe> {
+            let probe = self.0.clone();
+            Box::pin(std::future::ready(Ok(probe)))
+        }
+    }
+
+    #[test]
+    fn selected_server_captcha_reads_cached_entry_and_defaults_legacy_to_false() {
+        let legacy_json = json!({
+            "id": "legacy",
+            "baseUrl": "https://legacy.example.com",
+            "isSelfHosted": true,
+            "builtIn": false,
+            "config": { "version": "0.28.0", "features": ["Captcha"], "turnstile": true }
+        });
+        let legacy_entry: ServerEntry = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(legacy_entry.cached_capabilities(), None);
+        assert!(!legacy_entry.captcha_required());
+
+        let mut cached_state =
+            seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+        let mut probe_true = StaticProbe(ServerProbe {
+            name: "Cached Captcha".into(),
+            version: "0.28.0".into(),
+            captcha_required: true,
+            capabilities: Some(ServerCapabilities {
+                deployment: ServerDeployment::Selfhosted,
+                has_payment: false,
+            }),
+            config: Some(json!({ "name": "Cached Captcha" })),
+        });
+        let (_, cached_true_id) = {
+            let (probe, entry) = ui::block_on(cached_state.cloud.registry.probe_and_add(
+                &mut probe_true,
+                "cached-true",
+                "https://cached-true.example.com",
+            ))
+            .unwrap();
+            (probe.version, entry.id.clone())
+        };
+
+        let mut probe_false = StaticProbe(ServerProbe {
+            name: "Cached Open".into(),
+            version: "0.28.0".into(),
+            captcha_required: false,
+            capabilities: Some(ServerCapabilities {
+                deployment: ServerDeployment::Cloud,
+                has_payment: true,
+            }),
+            config: None,
+        });
+        let (_, cached_false_id) = {
+            let (probe, entry) = ui::block_on(cached_state.cloud.registry.probe_and_add(
+                &mut probe_false,
+                "cached-false",
+                "https://cached-false.example.com",
+            ))
+            .unwrap();
+            (probe.version, entry.id.clone())
+        };
+
+        for (server_id, expected, label) in [
+            (
+                cached_true_id.as_str(),
+                true,
+                "cached capabilities + captcha=true",
+            ),
+            (
+                cached_false_id.as_str(),
+                false,
+                "cached capabilities + captcha=false",
+            ),
+        ] {
+            cached_state.cloud.selected_server_id = server_id.to_owned();
+            assert_eq!(selected_server_captcha(&cached_state), expected, "{label}");
+        }
+
+        // Legacy entries with `capabilities: None` and `captcha_required: None` default to `false`
+        // until a probe writes typed state via `ServerRegistry::record_probe`.
+        let mut legacy_state =
+            seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+        legacy_state
+            .cloud
+            .registry
+            .add_self_hosted_server(
+                "legacy-srv",
+                "https://legacy.example.com",
+                legacy_entry.config,
+            )
+            .unwrap();
+        legacy_state.cloud.selected_server_id = "legacy-srv".into();
+        assert_eq!(
+            legacy_state
+                .cloud
+                .selected_server_entry()
+                .and_then(|e| e.cached_capabilities()),
+            None
+        );
+        assert!(!selected_server_captcha(&legacy_state));
+        assert!(
+            legacy_state
+                .cloud
+                .registry
+                .record_probe("legacy-srv", &probe_true.0)
+        );
+        assert!(selected_server_captcha(&legacy_state));
     }
 }

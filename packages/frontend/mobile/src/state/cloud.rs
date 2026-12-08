@@ -456,15 +456,8 @@ impl CloudShellState {
         channel: MobileReleaseChannel,
     ) {
         self.release_channel = channel;
-        let existing = self.registry.list().to_vec();
         let mut next = ServerRegistry::for_channel(platform, channel);
-        if next.can_add_self_hosted() {
-            for entry in existing {
-                if !entry.built_in {
-                    let _ = next.add_self_hosted_server(entry.id, &entry.base_url, entry.config);
-                }
-            }
-        }
+        next.preserve_entries_from(self.registry.list());
         self.registry = next;
         if self.registry.get(&self.selected_server_id).is_none() {
             self.selected_server_id = DEFAULT_CLOUD_SERVER_ID.to_string();
@@ -572,12 +565,7 @@ impl CloudShellState {
         if self.sign_in_flow.is_none() {
             let entry = self.selected_server_entry()?.clone();
             let origin = CanonicalOrigin::parse(&entry.base_url).ok()?;
-            let captcha_required = entry
-                .config
-                .as_ref()
-                .and_then(|v| v.get("turnstile"))
-                .is_some();
-            self.sign_in_flow = Some(SignInFlow::new(origin, captcha_required));
+            self.sign_in_flow = Some(SignInFlow::new(origin, entry.captcha_required()));
         }
         self.sign_in_flow.as_mut()
     }

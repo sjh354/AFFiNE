@@ -1,7 +1,5 @@
 //! Forward native sign-in actions to the host authentication worker.
 
-use std::collections::BTreeSet;
-
 use affine_client::{AccountAccess, SignInStep, auth::CaptchaGate};
 use affine_store::{AccountScope, CanonicalOrigin};
 use serde_json::Value;
@@ -32,7 +30,6 @@ pub(crate) struct NativeAuth {
     pending_probe: Option<(CanonicalOrigin, u64, u64)>,
     next_probe_gen: u64,
     pub(crate) host_has_probe: bool,
-    pub(crate) probed_captcha_servers: BTreeSet<String>,
 }
 
 impl MobileShellView {
