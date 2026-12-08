@@ -934,12 +934,93 @@ await test('classifyGitDiff flags Apple jobs from Apple target cfg text', () => 
     const moreMenu = 'blocksuite/crates/editor/src/more_menu.rs';
     const vendorFile = 'blocksuite/crates/editor/src/vendor.rs';
     const plain = 'blocksuite/crates/editor/src/directory.rs';
+    const playground = 'blocksuite/crates/playground/src/lib.rs';
+    const macBlock = 'blocksuite/crates/editor/src/mac_block.rs';
+    const innerTop = 'blocksuite/crates/editor/src/inner_top.rs';
+    const innerMod = 'blocksuite/crates/editor/src/inner_mod.rs';
+    const cfgAttrFile = 'blocksuite/crates/editor/src/cfg_attr.rs';
+    const arraySigFile = 'blocksuite/crates/editor/src/array_sig.rs';
+    const enumCommaFile = 'blocksuite/crates/editor/src/enum_comma.rs';
     write(
       moreMenu,
       '#[cfg(target_os = "macos")]\nconst COPY: &str = "C";\nfn a() {}\n'
     );
     write(vendorFile, '#[cfg(target_vendor = "apple")]\nfn v() {}\n');
     write(plain, 'pub fn directory() {}\n');
+    write(
+      playground,
+      [
+        'pub fn cross_platform() -> u8 { 1 }',
+        'pub fn platform_hint() -> bool {',
+        '  cfg!(target_os = "macos")',
+        '}',
+        '',
+      ].join('\n')
+    );
+    write(
+      macBlock,
+      [
+        '#[cfg(target_os = "macos")]',
+        'fn mac_only() -> u8 {',
+        '  let x = 1;',
+        '  x + 1',
+        '}',
+        'pub fn shared() -> u8 { 2 }',
+        '',
+      ].join('\n')
+    );
+    write(
+      innerTop,
+      ['#![cfg(target_os = "macos")]', 'pub fn top_fn() -> u8 { 1 }', ''].join(
+        '\n'
+      )
+    );
+    write(
+      innerMod,
+      [
+        'mod apple_mod {',
+        '  #![cfg(target_os = "ios")]',
+        '  pub fn inner_fn() -> u8 { 1 }',
+        '}',
+        'pub fn outside_fn() -> u8 { 2 }',
+        '',
+      ].join('\n')
+    );
+    write(
+      cfgAttrFile,
+      [
+        '#[cfg_attr(target_os = "macos", allow(dead_code))]',
+        'fn attr_fn() -> u8 {',
+        '  1',
+        '}',
+        'pub fn plain_fn() -> u8 { 2 }',
+        '',
+      ].join('\n')
+    );
+    write(
+      arraySigFile,
+      [
+        '#[cfg(target_os = "macos")]',
+        'fn sum_four(a: &[u8; 4]) -> u8 {',
+        '  let total = a[0] + a[1];',
+        '  total',
+        '}',
+        'pub fn after_array_sig() -> u8 { 3 }',
+        '',
+      ].join('\n')
+    );
+    write(
+      enumCommaFile,
+      [
+        'pub enum Kind {',
+        '  #[cfg(target_os = "macos")]',
+        '  Mac,',
+        '  Shared,',
+        '}',
+        'pub fn after_enum() -> u8 { 4 }',
+        '',
+      ].join('\n')
+    );
     git('add', '.');
     git('commit', '-m', 'base');
     const baseSha = git('rev-parse', 'HEAD');
@@ -951,6 +1032,224 @@ await test('classifyGitDiff flags Apple jobs from Apple target cfg text', () => 
           write(
             moreMenu,
             '#[cfg(target_os = "macos")]\nconst COPY: &str = "C";\nfn b() {}\n'
+          ),
+        false,
+      ],
+      [
+        'edit unrelated cross-platform line in file with cfg!(target_os = "macos")',
+        () =>
+          write(
+            playground,
+            [
+              'pub fn cross_platform() -> u8 { 42 }',
+              'pub fn platform_hint() -> bool {',
+              '  cfg!(target_os = "macos")',
+              '}',
+              '',
+            ].join('\n')
+          ),
+        false,
+      ],
+      [
+        'edit line containing cfg!(target_os = "macos")',
+        () =>
+          write(
+            playground,
+            [
+              'pub fn cross_platform() -> u8 { 1 }',
+              'pub fn platform_hint() -> bool {',
+              '  cfg!(target_os = "macos") || cfg!(target_os = "ios")',
+              '}',
+              '',
+            ].join('\n')
+          ),
+        true,
+      ],
+      [
+        'edit inside #[cfg(target_os = "macos")] function block',
+        () =>
+          write(
+            macBlock,
+            [
+              '#[cfg(target_os = "macos")]',
+              'fn mac_only() -> u8 {',
+              '  let x = 2;',
+              '  x + 1',
+              '}',
+              'pub fn shared() -> u8 { 2 }',
+              '',
+            ].join('\n')
+          ),
+        true,
+      ],
+      [
+        'edit outside #[cfg(target_os = "macos")] function block',
+        () =>
+          write(
+            macBlock,
+            [
+              '#[cfg(target_os = "macos")]',
+              'fn mac_only() -> u8 {',
+              '  let x = 1;',
+              '  x + 1',
+              '}',
+              'pub fn shared() -> u8 { 9 }',
+              '',
+            ].join('\n')
+          ),
+        false,
+      ],
+      [
+        'edit line in file with top-level #![cfg(target_os = "macos")]',
+        () =>
+          write(
+            innerTop,
+            [
+              '#![cfg(target_os = "macos")]',
+              'pub fn top_fn() -> u8 { 9 }',
+              '',
+            ].join('\n')
+          ),
+        true,
+      ],
+      [
+        'edit inside mod with #![cfg(target_os = "ios")]',
+        () =>
+          write(
+            innerMod,
+            [
+              'mod apple_mod {',
+              '  #![cfg(target_os = "ios")]',
+              '  pub fn inner_fn() -> u8 { 9 }',
+              '}',
+              'pub fn outside_fn() -> u8 { 2 }',
+              '',
+            ].join('\n')
+          ),
+        true,
+      ],
+      [
+        'edit outside mod with #![cfg(target_os = "ios")]',
+        () =>
+          write(
+            innerMod,
+            [
+              'mod apple_mod {',
+              '  #![cfg(target_os = "ios")]',
+              '  pub fn inner_fn() -> u8 { 1 }',
+              '}',
+              'pub fn outside_fn() -> u8 { 9 }',
+              '',
+            ].join('\n')
+          ),
+        false,
+      ],
+      [
+        'edit inside #[cfg_attr(target_os = "macos", ...)] function',
+        () =>
+          write(
+            cfgAttrFile,
+            [
+              '#[cfg_attr(target_os = "macos", allow(dead_code))]',
+              'fn attr_fn() -> u8 {',
+              '  9',
+              '}',
+              'pub fn plain_fn() -> u8 { 2 }',
+              '',
+            ].join('\n')
+          ),
+        true,
+      ],
+      [
+        'edit outside #[cfg_attr(target_os = "macos", ...)] function',
+        () =>
+          write(
+            cfgAttrFile,
+            [
+              '#[cfg_attr(target_os = "macos", allow(dead_code))]',
+              'fn attr_fn() -> u8 {',
+              '  1',
+              '}',
+              'pub fn plain_fn() -> u8 { 9 }',
+              '',
+            ].join('\n')
+          ),
+        false,
+      ],
+      [
+        'edit body of #[cfg(target_os = "macos")] fn with array length semicolon',
+        () =>
+          write(
+            arraySigFile,
+            [
+              '#[cfg(target_os = "macos")]',
+              'fn sum_four(a: &[u8; 4]) -> u8 {',
+              '  let total = a[0] + a[2];',
+              '  total',
+              '}',
+              'pub fn after_array_sig() -> u8 { 3 }',
+              '',
+            ].join('\n')
+          ),
+        true,
+      ],
+      [
+        'edit after #[cfg(target_os = "macos")] fn with array length semicolon',
+        () =>
+          write(
+            arraySigFile,
+            [
+              '#[cfg(target_os = "macos")]',
+              'fn sum_four(a: &[u8; 4]) -> u8 {',
+              '  let total = a[0] + a[1];',
+              '  total',
+              '}',
+              'pub fn after_array_sig() -> u8 { 9 }',
+              '',
+            ].join('\n')
+          ),
+        false,
+      ],
+      [
+        'edit #[cfg(target_os = "macos")] enum variant before comma',
+        () =>
+          write(
+            enumCommaFile,
+            [
+              'pub enum Kind {',
+              '  #[cfg(target_os = "macos")]',
+              '  MacRenamed,',
+              '  Shared,',
+              '}',
+              'pub fn after_enum() -> u8 { 4 }',
+              '',
+            ].join('\n')
+          ),
+        true,
+      ],
+      [
+        'edit after #[cfg(target_os = "macos")] enum variant comma',
+        () =>
+          write(
+            enumCommaFile,
+            [
+              'pub enum Kind {',
+              '  #[cfg(target_os = "macos")]',
+              '  Mac,',
+              '  Shared,',
+              '}',
+              'pub fn after_enum() -> u8 { 9 }',
+              '',
+            ].join('\n')
+          ),
+        false,
+      ],
+      [
+        'add a line with target_vendor = "apple"',
+        () =>
+          write(
+            plain,
+            '#[cfg(target_vendor = "apple")]\npub fn directory() {}\n'
           ),
         true,
       ],

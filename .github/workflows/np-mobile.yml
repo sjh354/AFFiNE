@@ -173,6 +173,7 @@ jobs:
           workspaces: packages/frontend -> target
           key: np-mobile-gates
           shared-key: np-mobile-gates
+          save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
 
       - name: Format check
         working-directory: packages/frontend
@@ -226,6 +227,7 @@ jobs:
           workspaces: packages/frontend -> target
           key: np-mobile-harness-v1
           shared-key: np-mobile-harness-v1
+          save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
 
       - name: Mobile tests
         working-directory: packages/frontend
@@ -272,6 +274,7 @@ jobs:
           workspaces: packages/frontend -> target
           key: np-mobile-s1-probes-v2
           shared-key: np-mobile-s1-probes-v2
+          save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
 
       - name: Cache Noto CJK font
         id: noto-cjk-cache
@@ -374,6 +377,7 @@ jobs:
           workspaces: packages/frontend -> target
           key: np-mobile-preview-wasm
           shared-key: np-mobile-preview-wasm
+          save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
 
       - name: Install wasm-bindgen CLI and Binaryen wasm-opt
         run: |
@@ -557,6 +561,7 @@ jobs:
           workspaces: packages/frontend -> target
           key: np-mobile-android-ndk
           shared-key: np-mobile-android-ndk
+          save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
 
       - name: Link Android NDK arm64-v8a .so binary
         working-directory: packages/frontend
@@ -636,6 +641,7 @@ jobs:
           workspaces: packages/frontend -> target
           key: np-mobile-android-jni
           shared-key: np-mobile-android-jni
+          save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
 
       - name: Install Linux fontconfig and freetype headers for host tests
         run: |
@@ -696,7 +702,7 @@ jobs:
         with:
           workspaces: packages/frontend -> target
           shared-key: ios-device-check
-          key: np-mobile-ios-device-v1
+          save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
 
       - name: Check affine-ios-host and ui for iOS device target
         working-directory: packages/frontend
@@ -730,7 +736,7 @@ jobs:
         with:
           workspaces: packages/frontend -> target
           shared-key: ios-sim-host
-          key: np-mobile-ios-host-v5
+          save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
 
       - name: Build the iOS staticlib and select a Simulator
         working-directory: packages/frontend
@@ -756,18 +762,28 @@ jobs:
           trap 'rm -rf "$smoke_dir"' EXIT
           SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
           SMOKE_SOURCES=()
+          APP_ONLY_SOURCES=()
           for f in packages/frontend/hosts/ios/Sources/*.swift; do
             case "$(basename "$f")" in
-              AppDelegate.swift|SceneDelegate.swift|main.swift) continue ;;
+              AppDelegate.swift|SceneDelegate.swift|main.swift)
+                APP_ONLY_SOURCES+=("$f")
+                ;;
+              *)
+                SMOKE_SOURCES+=("$f")
+                ;;
             esac
-            SMOKE_SOURCES+=("$f")
           done
 
-          swift_flags=(
+          swift_compile_flags=(
+            -sdk "$SDK"
+            -target arm64-apple-ios16.0-simulator
+            -import-objc-header "$PWD/packages/frontend/hosts/ios/include/affine_mobile_host.h"
+            -module-name AffineIosHost
+          )
+          swift_link_flags=(
             -emit-executable
             -sdk "$SDK"
             -target arm64-apple-ios16.0-simulator
-            -import-objc-header packages/frontend/hosts/ios/include/affine_mobile_host.h
             -L packages/frontend/target/aarch64-apple-ios-sim/debug
             -laffine_ios_host
             -framework UIKit
@@ -785,6 +801,58 @@ jobs:
             -framework AuthenticationServices
           )
 
+          # Compile shared Swift sources once (without -whole-module-optimization so
+          # internal/default-argument symbols remain externally visible), then link
+          # both binaries serially before booting the Simulator.
+          swift_started=$SECONDS
+          mkdir -p "$smoke_dir/shared_objs"
+          ABS_SMOKE_SOURCES=()
+          for f in "${SMOKE_SOURCES[@]}"; do
+            ABS_SMOKE_SOURCES+=("$PWD/$f")
+          done
+          run_timed "Compile shared Swift sources" bash -c '
+            cd "$1" && shift
+            exec xcrun --sdk iphonesimulator swiftc -c -parse-as-library "$@"
+          ' _ "$smoke_dir/shared_objs" "${swift_compile_flags[@]}" "${ABS_SMOKE_SOURCES[@]}"
+
+          app_objs=("$smoke_dir"/shared_objs/*.o)
+          for f in "${APP_ONLY_SOURCES[@]}"; do
+            other_files=("${SMOKE_SOURCES[@]}")
+            for o in "${APP_ONLY_SOURCES[@]}"; do
+              [ "$o" != "$f" ] && other_files+=("$o")
+            done
+            obj="$smoke_dir/$(basename "$f" .swift).o"
+            xcrun --sdk iphonesimulator swiftc -frontend -c -primary-file "$f" "${other_files[@]}" \
+              "${swift_compile_flags[@]}" -o "$obj"
+            app_objs+=("$obj")
+          done
+
+          run_timed "Link AffineIosHost" xcrun --sdk iphonesimulator swiftc "${swift_link_flags[@]}" \
+            -Xlinker -dead_strip \
+            -o "$smoke_dir/AffineIosHost" "${app_objs[@]}"
+
+          run_timed "Compile IosHostS3SmokeTest" xcrun --sdk iphonesimulator swiftc -frontend -c \
+            -primary-file packages/frontend/hosts/ios/tests/IosHostS3SmokeTest.swift \
+            "${SMOKE_SOURCES[@]}" "${swift_compile_flags[@]}" \
+            -o "$smoke_dir/IosHostS3SmokeTest.o"
+
+          run_timed "Link IosHostS3SmokeTest" xcrun --sdk iphonesimulator swiftc "${swift_link_flags[@]}" \
+            -Xlinker -dead_strip \
+            -o "$smoke_dir/IosHostS3SmokeTest" \
+            "$smoke_dir"/shared_objs/*.o "$smoke_dir/IosHostS3SmokeTest.o"
+          echo "swift_s=$(( SECONDS - swift_started ))"
+
+          test -s "$smoke_dir/AffineIosHost"
+          test -s "$smoke_dir/IosHostS3SmokeTest"
+          host_macho_bytes=$(stat -f '%z' "$smoke_dir/AffineIosHost")
+          host_macho_mib=$(awk "BEGIN { printf \"%.2f\", $host_macho_bytes / 1048576 }")
+          echo "iOS Simulator Mach-O (linked, -dead_strip) bytes: $host_macho_bytes (${host_macho_mib} MiB)"
+
+          probe_springboard() {
+            perl -e 'alarm 30; exec @ARGV' -- xcrun simctl launch "$SIM_UDID" com.apple.Preferences >/dev/null
+            xcrun simctl terminate "$SIM_UDID" com.apple.Preferences >/dev/null 2>&1 || true
+          }
+
           prepare_simulator() {
             local boot_output boot_rc=0
             case "$SIM_STATE" in
@@ -801,77 +869,26 @@ jobs:
               *) echo "Unexpected Simulator state $SIM_STATE for $SIM_UDID" >&2; return 1 ;;
             esac
             xcrun simctl bootstatus "$SIM_UDID" -b || return $?
+            if ! probe_springboard; then
+              echo "::warning::Simulator SpringBoard probe failed for $SIM_UDID; restarting CoreSimulatorService once" >&2
+              xcrun simctl shutdown "$SIM_UDID" 2>/dev/null || true
+              killall -9 com.apple.CoreSimulator.CoreSimulatorService 2>/dev/null || true
+              sleep 2
+              xcrun simctl boot "$SIM_UDID" || return $?
+              xcrun simctl bootstatus "$SIM_UDID" -b || return $?
+              probe_springboard || return $?
+            fi
             echo "$(date -u +%FT%TZ) Simulator ready: $SIM_UDID"
           }
 
-          # Each task reports when it finishes so failures appear in completion order.
-          mkfifo "$smoke_dir/completed"
-          exec 3<>"$smoke_dir/completed"
-          run_parallel() {
-            set +m
-            local label="$1" started=$SECONDS rc=0
-            run_timed "$@" > "$smoke_dir/$label.log" 2>&1 || rc=$?
-            printf '%s %s\n' "$label" "$(( SECONDS - started ))" >&3
-            return "$rc"
-          }
+          sim_started=$SECONDS
+          run_timed "Simulator" prepare_simulator
+          echo "sim_boot_s=$(( SECONDS - sim_started ))"
 
-          # Give each task a process group so cancellation reaches its child processes.
-          set -m
-          run_parallel AffineIosHost swiftc "${swift_flags[@]}" \
-            -Xlinker -dead_strip \
-            -o "$smoke_dir/AffineIosHost" packages/frontend/hosts/ios/Sources/*.swift &
-          host_pid=$!
-          run_parallel IosHostS3SmokeTest swiftc "${swift_flags[@]}" \
-            -o "$smoke_dir/IosHostS3SmokeTest" "${SMOKE_SOURCES[@]}" \
-            packages/frontend/hosts/ios/tests/IosHostS3SmokeTest.swift &
-          smoke_link_pid=$!
-          run_parallel Simulator prepare_simulator &
-          simulator_pid=$!
-          set +m
-
-          parallel_rc=0
-          swift_s=0
-          for _ in 1 2 3; do
-            read -r label elapsed <&3
-            case "$label" in
-              AffineIosHost) pid=$host_pid ;;
-              IosHostS3SmokeTest) pid=$smoke_link_pid ;;
-              Simulator)
-                pid=$simulator_pid
-                echo "sim_boot_s=$elapsed"
-                ;;
-            esac
-            if [[ "$label" != Simulator && "$elapsed" -gt "$swift_s" ]]; then
-              swift_s=$elapsed
-            fi
-            rc=0
-            wait "$pid" || rc=$?
-            cat "$smoke_dir/$label.log"
-            if [ "$rc" -ne 0 ]; then
-              echo "::error::$label failed with status $rc"
-              parallel_rc=$rc
-              break
-            fi
-          done
-          exec 3>&-
-          if [ "$parallel_rc" -ne 0 ]; then
-            task_groups=("-$host_pid" "-$smoke_link_pid" "-$simulator_pid")
-            kill -TERM -- "${task_groups[@]}" 2>/dev/null || true
-            sleep 0.1
-            kill -KILL -- "${task_groups[@]}" 2>/dev/null || true
-            wait "$host_pid" "$smoke_link_pid" "$simulator_pid" || true
-            exit "$parallel_rc"
-          fi
-
-          echo "swift_s=$swift_s"
-          test -s "$smoke_dir/AffineIosHost"
-          test -s "$smoke_dir/IosHostS3SmokeTest"
-          host_macho_bytes=$(stat -f '%z' "$smoke_dir/AffineIosHost")
-          host_macho_mib=$(awk "BEGIN { printf \"%.2f\", $host_macho_bytes / 1048576 }")
-          echo "iOS Simulator Mach-O (linked, -dead_strip) bytes: $host_macho_bytes (${host_macho_mib} MiB)"
           echo "Running iOS smoke tests on Simulator UDID: $SIM_UDID"
           smoke_started=$SECONDS
-          if run_timed "Seven iOS smoke tests" env SIMCTL_CHILD_NSUnbufferedIO=YES \
+          if run_timed "Seven iOS smoke tests" perl -e 'alarm 180; exec @ARGV' -- \
+            env SIMCTL_CHILD_NSUnbufferedIO=YES \
             xcrun simctl spawn "$SIM_UDID" "$smoke_dir/IosHostS3SmokeTest"; then
             echo "smoke_s=$(( SECONDS - smoke_started ))"
             echo "$(date -u +%FT%TZ) Seven iOS smoke tests passed"
@@ -882,7 +899,7 @@ jobs:
             perl -e 'alarm 15; exec @ARGV' -- xcrun simctl spawn "$SIM_UDID" log show \
               --last 2m \
               --style compact \
-              --predicate 'subsystem BEGINSWITH "com.apple.WebKit" OR process CONTAINS "WebContent" OR process CONTAINS "Networking" OR process CONTAINS "IosHostS3SmokeTest"' \
+              --predicate 'subsystem BEGINSWITH "com.apple.WebKit" OR process CONTAINS "WebContent" OR process CONTAINS "Networking" OR process CONTAINS "IosHostS3SmokeTest" OR process CONTAINS "SpringBoard" OR process CONTAINS "backboardd"' \
               2>&1 | tail -n 200 >&2 || true
             exit "$rc"
           fi
@@ -893,7 +910,7 @@ jobs:
         continue-on-error: true
         run: |
           echo "$(date -u +%FT%TZ) Shut down Simulator $SIM_UDID"
-          xcrun simctl shutdown "$SIM_UDID"
+          xcrun simctl shutdown "$SIM_UDID" 2>/dev/null || true
           echo "$(date -u +%FT%TZ) Simulator shut down"
 
       - name: Remove iOS host archives before cache save

@@ -254,6 +254,7 @@ jobs:
         with:
           workspaces: packages/frontend -> target
           key: lint-wasm
+          save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
 
       - name: Format check
         run: |
@@ -396,6 +397,7 @@ jobs:
         with:
           workspaces: packages/frontend -> target
           key: web-wasm-smoke
+          save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
 
       - name: Build production WebAssembly bundles and check snapshot prefixes
         id: wasm
@@ -542,6 +544,7 @@ jobs:
         with:
           workspaces: packages/frontend -> target
           key: headless-linux
+          save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
 
       - name: Test Desktop on Linux (default and harness)
         if: needs.changes.outputs.desktop-leaf-only == 'true'
@@ -776,6 +779,7 @@ jobs:
         with:
           workspaces: packages/frontend -> target
           key: macos-headless
+          save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
 
       - name: Check workspace all targets
         if: needs.changes.outputs.desktop-leaf-only != 'true'
@@ -955,6 +959,7 @@ jobs:
         with:
           workspaces: packages/frontend -> target
           key: js-room-coop
+          save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
 
       - name: Build bs-relay and bs_doc_driver
         working-directory: packages/frontend

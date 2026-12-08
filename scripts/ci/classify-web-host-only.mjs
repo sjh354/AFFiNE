@@ -272,33 +272,359 @@ function runGitDiff(cwd, args) {
   });
 }
 
-// Returns the changed paths whose old or new text has an Apple target cfg, or
-// true when a blob cannot be read.
+function hasRangeOverlap(ranges, start, count) {
+  if (count <= 0 || ranges.length === 0) return false;
+  const end = start + count - 1;
+  return ranges.some(([rStart, rEnd]) => rStart <= end && start <= rEnd);
+}
+
+// Finds 1-based inclusive [startLine, endLine] ranges of Rust items/blocks
+// guarded by `#[cfg(...)]` attributes that match `APPLE_TARGET_CFG_RE`.
+export function findAppleCfgBlockRanges(text) {
+  const ranges = [];
+  const len = text.length;
+  let i = 0;
+  let line = 1;
+
+  const advance = count => {
+    for (let k = 0; k < count; k++) {
+      if (text[i + k] === '\n') line++;
+    }
+    i += count;
+  };
+
+  const skipWsAndComments = () => {
+    while (i < len) {
+      const ch = text[i];
+      if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+        advance(1);
+      } else if (ch === '/' && text[i + 1] === '/') {
+        advance(2);
+        while (i < len && text[i] !== '\n') advance(1);
+      } else if (ch === '/' && text[i + 1] === '*') {
+        advance(2);
+        let depth = 1;
+        while (i < len && depth > 0) {
+          if (text[i] === '/' && text[i + 1] === '*') {
+            depth++;
+            advance(2);
+          } else if (text[i] === '*' && text[i + 1] === '/') {
+            depth--;
+            advance(2);
+          } else {
+            advance(1);
+          }
+        }
+      } else {
+        break;
+      }
+    }
+  };
+
+  const skipStringOrChar = () => {
+    const ch = text[i];
+    if (ch === '"') {
+      advance(1);
+      while (i < len) {
+        if (text[i] === '\\') {
+          advance(Math.min(2, len - i));
+        } else if (text[i] === '"') {
+          advance(1);
+          break;
+        } else {
+          advance(1);
+        }
+      }
+      return true;
+    }
+    if (ch === 'r' && (text[i + 1] === '"' || text[i + 1] === '#')) {
+      let hashes = 0;
+      let j = i + 1;
+      while (j < len && text[j] === '#') {
+        hashes++;
+        j++;
+      }
+      if (j < len && text[j] === '"') {
+        advance(j - i + 1);
+        const closing = `"${'#'.repeat(hashes)}`;
+        while (i < len) {
+          if (text.startsWith(closing, i)) {
+            advance(closing.length);
+            break;
+          }
+          advance(1);
+        }
+        return true;
+      }
+    }
+    if (ch === "'") {
+      // Distinguish char literal ('a', '\n', '\'') from lifetime ('a).
+      if (text[i + 1] === '\\') {
+        const end = text.indexOf("'", i + 2);
+        if (end !== -1 && end - i <= 8) {
+          advance(end - i + 1);
+          return true;
+        }
+      } else if (i + 2 < len && text[i + 2] === "'" && text[i + 1] !== '\n') {
+        advance(3);
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const consumeBracketGroup = () => {
+    const startIdx = i;
+    let depth = 0;
+    while (i < len) {
+      if (skipStringOrChar()) continue;
+      if (
+        (text[i] === '/' && text[i + 1] === '/') ||
+        (text[i] === '/' && text[i + 1] === '*')
+      ) {
+        skipWsAndComments();
+        continue;
+      }
+      if (text[i] === '[') {
+        depth++;
+        advance(1);
+      } else if (text[i] === ']') {
+        depth--;
+        advance(1);
+        if (depth === 0) break;
+      } else {
+        advance(1);
+      }
+    }
+    return text.slice(startIdx, i);
+  };
+
+  const isAppleCfgAttr = attrBody =>
+    /^\[\s*cfg(?:_attr)?\s*\(/.test(attrBody) &&
+    APPLE_TARGET_CFG_RE.test(attrBody);
+
+  const totalLines = text.split('\n').length;
+  let outerBraceDepth = 0;
+
+  while (i < len) {
+    skipWsAndComments();
+    if (i >= len) break;
+    if (skipStringOrChar()) continue;
+
+    if (text[i] === '#' && text[i + 1] === '!' && text[i + 2] === '[') {
+      const attrStartLine = line;
+      advance(2); // skip '#!'
+      const attrBody = consumeBracketGroup();
+      if (isAppleCfgAttr(attrBody)) {
+        if (outerBraceDepth === 0) {
+          ranges.push([attrStartLine, totalLines]);
+        } else {
+          const savedI = i;
+          const savedLine = line;
+          let depth = 1;
+          while (i < len && depth > 0) {
+            skipWsAndComments();
+            if (i >= len) break;
+            if (skipStringOrChar()) continue;
+            if (text[i] === '{') {
+              depth++;
+            } else if (text[i] === '}') {
+              depth--;
+              if (depth === 0) {
+                break;
+              }
+            }
+            advance(1);
+          }
+          ranges.push([attrStartLine, line]);
+          i = savedI;
+          line = savedLine;
+        }
+      }
+      continue;
+    }
+
+    if (text[i] === '#' && text[i + 1] === '[') {
+      const attrStartLine = line;
+      advance(1); // skip '#'
+      const attrBody = consumeBracketGroup();
+      if (isAppleCfgAttr(attrBody)) {
+        // Scan the annotated item/block until its closing '}', ';', ',', or unpaired outer '}'.
+        let braceDepth = 0;
+        let parenDepth = 0;
+        let bracketDepth = 0;
+        let done = false;
+        while (i < len && !done) {
+          skipWsAndComments();
+          if (i >= len) break;
+          if (skipStringOrChar()) continue;
+          if (
+            braceDepth === 0 &&
+            parenDepth === 0 &&
+            bracketDepth === 0 &&
+            text[i] === '#' &&
+            text[i + 1] === '['
+          ) {
+            advance(1);
+            consumeBracketGroup();
+            continue;
+          }
+          const ch = text[i];
+          if (ch === '(') {
+            parenDepth++;
+            advance(1);
+          } else if (ch === ')') {
+            if (parenDepth > 0) parenDepth--;
+            advance(1);
+          } else if (ch === '[') {
+            bracketDepth++;
+            advance(1);
+          } else if (ch === ']') {
+            if (bracketDepth > 0) bracketDepth--;
+            advance(1);
+          } else if (ch === '{') {
+            braceDepth++;
+            advance(1);
+          } else if (ch === '}') {
+            if (braceDepth > 0) {
+              braceDepth--;
+              if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+                ranges.push([attrStartLine, line]);
+                advance(1);
+                done = true;
+                continue;
+              }
+              advance(1);
+            } else if (parenDepth === 0 && bracketDepth === 0) {
+              ranges.push([attrStartLine, line]);
+              done = true;
+            } else {
+              advance(1);
+            }
+          } else if (
+            (ch === ';' || ch === ',') &&
+            braceDepth === 0 &&
+            parenDepth === 0 &&
+            bracketDepth === 0
+          ) {
+            ranges.push([attrStartLine, line]);
+            advance(1);
+            done = true;
+          } else {
+            advance(1);
+          }
+        }
+        if (!done) {
+          ranges.push([attrStartLine, line]);
+        }
+      }
+      continue;
+    }
+
+    if (text[i] === '{') {
+      outerBraceDepth++;
+    } else if (text[i] === '}' && outerBraceDepth > 0) {
+      outerBraceDepth--;
+    }
+    advance(1);
+  }
+
+  return ranges;
+}
+
+// Returns the changed paths whose diff lines add/remove an Apple target cfg
+// or touch lines inside a `#[cfg(...macos|ios|apple...)]` block, or `true`
+// when diff/blob inspection fails (fail-closed).
 function findAppleCfgPaths(cwd, oldRev, newRev, entries) {
   const hits = new Set();
-  const textHasAppleCfg = (rev, filePath) =>
-    APPLE_TARGET_CFG_RE.test(
-      execFileSync('git', ['cat-file', '-p', `${rev}:${filePath}`], {
-        cwd,
-        encoding: 'utf8',
-        maxBuffer: 32 * 1024 * 1024,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      })
-    );
+  const readBlob = (rev, filePath) =>
+    execFileSync('git', ['cat-file', '-p', `${rev}:${filePath}`], {
+      cwd,
+      encoding: 'utf8',
+      maxBuffer: 32 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+  const blockRangeCache = new Map();
+  const getBlockRanges = (rev, filePath) => {
+    const key = `${rev}\0${filePath}`;
+    if (!blockRangeCache.has(key)) {
+      blockRangeCache.set(
+        key,
+        findAppleCfgBlockRanges(readBlob(rev, filePath))
+      );
+    }
+    return blockRangeCache.get(key);
+  };
+
   try {
     for (const { status, paths } of entries) {
       const oldPath = paths[0];
       const newPath = paths[paths.length - 1];
-      const blobs =
-        status === 'A'
-          ? [[newRev, newPath]]
-          : status === 'D'
-            ? [[oldRev, oldPath]]
-            : [
-                [oldRev, oldPath],
-                [newRev, newPath],
-              ];
-      if (blobs.some(([rev, filePath]) => textHasAppleCfg(rev, filePath))) {
+      const uniquePaths = [...new Set(paths)];
+      const diffText = execFileSync(
+        'git',
+        [
+          'diff',
+          '-U0',
+          '--no-renames',
+          '--no-ext-diff',
+          oldRev,
+          newRev,
+          '--',
+          ...uniquePaths,
+        ],
+        {
+          cwd,
+          encoding: 'utf8',
+          maxBuffer: 32 * 1024 * 1024,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        }
+      );
+
+      let matched = false;
+      const hunks = [];
+      for (const diffLine of diffText.split('\n')) {
+        if (
+          (diffLine.startsWith('+') && !diffLine.startsWith('+++ ')) ||
+          (diffLine.startsWith('-') && !diffLine.startsWith('--- '))
+        ) {
+          if (APPLE_TARGET_CFG_RE.test(diffLine.slice(1))) {
+            matched = true;
+            break;
+          }
+        } else if (diffLine.startsWith('@@ ')) {
+          const m = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(
+            diffLine
+          );
+          if (m) {
+            hunks.push({
+              oldStart: Number(m[1]),
+              oldCount: m[2] === undefined ? 1 : Number(m[2]),
+              newStart: Number(m[3]),
+              newCount: m[4] === undefined ? 1 : Number(m[4]),
+            });
+          }
+        }
+      }
+
+      if (!matched && hunks.length > 0) {
+        const oldRanges =
+          status !== 'A' && hunks.some(h => h.oldCount > 0)
+            ? getBlockRanges(oldRev, oldPath)
+            : [];
+        const newRanges =
+          status !== 'D' && hunks.some(h => h.newCount > 0)
+            ? getBlockRanges(newRev, newPath)
+            : [];
+        matched = hunks.some(
+          h =>
+            hasRangeOverlap(oldRanges, h.oldStart, h.oldCount) ||
+            hasRangeOverlap(newRanges, h.newStart, h.newCount)
+        );
+      }
+
+      if (matched) {
         paths.forEach(filePath => hits.add(filePath));
       }
     }
