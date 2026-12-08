@@ -130,7 +130,9 @@ impl DesktopShellView {
         let saved_sidebar = preferences::SidebarPrefs::of(&state.sidebar, None);
         let clock = cx.background_executor().clone();
         let started = clock.now();
-        let contributions = crate::contributions::Contributions::new(state.theme, cx);
+        let locale = crate::i18n::Locale::parse(&state.display_language);
+        let contributions =
+            crate::contributions::Contributions::new(state.theme, locale, cx.weak_entity(), cx);
         Self {
             state,
             cloud: Default::default(),
@@ -255,6 +257,7 @@ impl Focusable for DesktopShellView {
 
 impl Render for DesktopShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _rendering = self.rendering_contributions();
         let capturing_editor = self.editor_host.edgeless_capture_stage(cx);
         if capturing_editor.is_none() {
             #[cfg(not(target_family = "wasm"))]
@@ -299,6 +302,7 @@ impl Render for DesktopShellView {
             self.editor_host.begin_html_embed_frame();
 
             self.editor_host.sync_editor_settings(&self.state, cx);
+            self.sync_contributions(cx);
         }
         let palette = palette_for(self.state.theme);
         let mut root = div()
@@ -554,6 +558,7 @@ impl Render for DesktopShellView {
 
             let pane_id = self.state.split.panes[idx].id;
             self.connect_comment_editor(pane_id, cx);
+            self.connect_editor_actions(pane_id, cx);
             pane_el = pane_el.children(crate::dnd::pane_drop_zone(&self.dnd, pane_id));
             if !last {
                 pane_el = pane_el.child(
@@ -704,6 +709,8 @@ impl Render for DesktopShellView {
             );
         }
 
+        let panel = crate::contributions::render_anchored_panel(self, (vp_w, vp_h), window, cx);
+        root = root.children(panel);
         if quick_search_open {
             root = root.child(render_quick_search_modal(
                 &self.state.quick_search,

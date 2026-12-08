@@ -28,6 +28,7 @@ This crate belongs to the client Cargo workspace rooted at `packages/frontend/Ca
   After a crash or a lost response, a retry sends the same attempt ID with the same old credential.
   A refresh that the server rejected marks the record `session_expired`. Only a new sign-in clears it.
   A refresh attempt ID is a lowercase version 4 UUID.
+  `AuthCoordinator::session_epoch` names the sign-in of an account: a refresh keeps it, and each sign-in changes it.
 - An expired session keeps the workspace writable. Its pending updates resume after the same account signs in again.
   A sign-out with unsynced changes returns `SignOutGuard::UnsyncedChanges` and waits for one of three choices.
   Saving a local copy keeps the session. The host calls `complete_local_copy_sign_out` once it stored the copy.

@@ -229,6 +229,13 @@ impl DesktopShellView {
             window.prevent_default();
             cx.stop_propagation();
         } else if event.keystroke.key == "escape"
+            && event.keystroke.modifiers.number_of_modifiers() == 0
+            && !self.has_blocking_modal()
+            && self.take_panel_escape(window, cx)
+        {
+            window.prevent_default();
+            cx.stop_propagation();
+        } else if event.keystroke.key == "escape"
             && !self.has_blocking_modal()
             && self.state.sidebar.popup_takes_escape(cx)
         {

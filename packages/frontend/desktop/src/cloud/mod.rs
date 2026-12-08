@@ -128,6 +128,8 @@ pub struct DesktopCloudState {
     pub(crate) session_ids: BTreeMap<AccountScope, String>,
     pub(crate) access: BTreeMap<AccountScope, AccountAccess>,
     pub(crate) auth_generations: BTreeMap<AccountScope, u64>,
+    /// The sign-in of each account, the same across refreshes (`AuthCoordinator::session_epoch`).
+    pub(crate) session_epochs: BTreeMap<AccountScope, u64>,
     pub(crate) workspace_access: BTreeMap<(AccountScope, String), AccountAccess>,
     pub(crate) write_fenced_workspaces: std::collections::BTreeSet<(AccountScope, String)>,
     pub(crate) active_scope: Option<AccountScope>,

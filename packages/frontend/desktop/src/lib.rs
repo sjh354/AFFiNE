@@ -41,8 +41,10 @@ use ui_tokens::{DARK_THEME, LIGHT_THEME, Rgba, ThemeMode, ThemeTokens};
 use ui_tokens::{bundled_font_bytes, bundled_script_font_bytes};
 
 pub use contributions::{
-    CONTRIBUTED_ID_PREFIX, DocScope, ShellConfigure, ShellTheme, SidebarTab, SidebarTabPlacement,
-    WindowContributions,
+    CONTRIBUTED_ID_PREFIX, DocScope, EditRejected, EditorAction, EditorActionEvent, EditorError,
+    EditorHandle, EditorSelection, HostAction, HostActionSurface, PageEdit, PanelHandle,
+    ShellConfigure, ShellEditors, ShellLocale, ShellTheme, SidebarTab, SidebarTabPlacement,
+    TAB_VIEWS_PER_TAB, WindowContributions,
 };
 pub use doc_store::{
     DerivedWork, DesktopCollection, DesktopDocMeta, DesktopDocStore, DesktopWorkspace,
@@ -57,6 +59,7 @@ pub use draft_store::{
     MemoryDraftBackend, WebDesktopLegacyDraftImporter, validate_isolated_namespace,
 };
 pub use editor_host::DesktopEditorHost;
+pub use i18n::Locale;
 pub use peek_view::{PeekAction, PeekViewState};
 pub use quick_search::{QuickCommandId, QuickSearchItem, QuickSearchState};
 pub use sidebar::{SidebarSection, SidebarState};

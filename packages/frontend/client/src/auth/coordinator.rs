@@ -129,6 +129,8 @@ struct AccountState {
     generation: Option<u64>,
     access_token: Option<String>,
     session_id: Option<String>,
+    /// Stays the same across refreshes and changes with each sign-in.
+    session_epoch: Option<u64>,
     sign_out_after_sync: bool,
     sign_out_after_local_copy: bool,
 }
@@ -188,6 +190,7 @@ impl AuthCoordinator {
                     generation: Some(record.generation),
                     access_token: None,
                     session_id: None,
+                    session_epoch: Some(record.session_epoch),
                     sign_out_after_sync: false,
                     sign_out_after_local_copy: false,
                 },
@@ -203,6 +206,7 @@ impl AuthCoordinator {
                         generation: Some(record.generation),
                         access_token,
                         session_id,
+                        session_epoch: Some(record.session_epoch),
                         sign_out_after_sync: false,
                         sign_out_after_local_copy: false,
                     }
@@ -212,6 +216,7 @@ impl AuthCoordinator {
                     generation: None,
                     access_token: None,
                     session_id: None,
+                    session_epoch: None,
                     sign_out_after_sync: false,
                     sign_out_after_local_copy: false,
                 },
@@ -262,6 +267,7 @@ impl AuthCoordinator {
                 generation: Some(generation),
                 access_token: access_token.clone(),
                 session_id,
+                session_epoch: Some(session_epoch),
                 sign_out_after_sync: false,
                 sign_out_after_local_copy: false,
             },
@@ -286,6 +292,14 @@ impl AuthCoordinator {
         self.accounts
             .get(scope)
             .and_then(|account| account.access_token.as_deref())
+    }
+
+    /// The sign-in of `scope`: it stays the same across refreshes and changes with each
+    /// sign-in. `None` while no credential of the account is known.
+    pub fn session_epoch(&self, scope: &AccountScope) -> Option<u64> {
+        self.accounts
+            .get(scope)
+            .and_then(|account| account.session_epoch)
     }
 
     pub fn session_id(&self, scope: &AccountScope) -> Option<&str> {
@@ -366,6 +380,7 @@ impl AuthCoordinator {
             generation: None,
             access_token: None,
             session_id: None,
+            session_epoch: None,
             sign_out_after_sync: false,
             sign_out_after_local_copy: false,
         });
@@ -373,6 +388,7 @@ impl AuthCoordinator {
         account.generation = Some(generation);
         account.access_token = access_token.clone();
         account.session_id = session_id;
+        account.session_epoch = Some(record.session_epoch);
         Ok(RefreshOutcome::Refreshed {
             generation,
             access_token,
@@ -449,12 +465,14 @@ impl AuthCoordinator {
                     generation: None,
                     access_token: None,
                     session_id: None,
+                    session_epoch: None,
                     sign_out_after_sync: false,
                     sign_out_after_local_copy: false,
                 });
             account.generation = Some(record.generation);
             account.access_token = None;
             account.session_id = None;
+            account.session_epoch = Some(record.session_epoch);
             if account.access != AccountAccess::Sealed {
                 account.access = AccountAccess::ReauthRequired;
             }
@@ -470,12 +488,14 @@ impl AuthCoordinator {
                 generation: None,
                 access_token: None,
                 session_id: None,
+                session_epoch: None,
                 sign_out_after_sync: false,
                 sign_out_after_local_copy: false,
             });
         account.generation = Some(record.generation);
         account.access_token = access_token.clone();
         account.session_id = session_id;
+        account.session_epoch = Some(record.session_epoch);
         if account.access != AccountAccess::Sealed {
             account.access = AccountAccess::Active;
         }

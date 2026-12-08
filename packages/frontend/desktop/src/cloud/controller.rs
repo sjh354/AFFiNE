@@ -181,6 +181,9 @@ impl DesktopCloud {
                     .map(|generation| (scope.clone(), generation))
             })
             .collect();
+        state.session_epochs = (state.access.keys())
+            .filter_map(|scope| Some((scope.clone(), self.coordinator.session_epoch(scope)?)))
+            .collect();
         self.publish_account_security(state);
         state.workspace_access = self
             .accounts
