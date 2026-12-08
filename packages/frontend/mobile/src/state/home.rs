@@ -6,7 +6,7 @@ use affine_client::{DirectKind, NavTarget, Origin};
 
 use crate::home_model::HomeSection;
 
-use super::MobileAppState;
+use super::{MobileAppState, MobileRoute};
 
 pub(crate) const TAB_BAR_HEIGHT: f32 = if cfg!(target_os = "android") {
     62.0
@@ -43,8 +43,12 @@ impl MobileAppState {
         self.navigate_target(NavTarget::Search, Origin::Direct(DirectKind::Home));
     }
 
+    /// Whether the tab bar shows: the route has one, the software keyboard and the keyboard
+    /// toolbar of the page editor are down, and the immersive chrome is not hidden.
     pub(crate) fn shows_tabbar(&self, width: f32, height: f32, keyboard: bool) -> bool {
-        self.route.shows_tabbar(keyboard) && !self.page_chrome_hidden(width, height)
+        let toolbar = matches!(self.route, MobileRoute::Page(_))
+            && self.page_session.keyboard_toolbar_visible;
+        self.route.shows_tabbar(keyboard || toolbar) && !self.page_chrome_hidden(width, height)
     }
 }
 

@@ -323,7 +323,9 @@ impl PlaygroundView {
         self.table_cell_update_anchors();
         self.reset_caret_blink(cx);
         self.editor_focus.focus(window, cx);
-        if !self.table_is_readonly() {
+        if self.table_is_readonly() {
+            window.notify_text_selection_changed(&self.editor_focus);
+        } else {
             self.restore_software_keyboard(window);
         }
         window.notify_text_input_changed(&self.editor_focus);

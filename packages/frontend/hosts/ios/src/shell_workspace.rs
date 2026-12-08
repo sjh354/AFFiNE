@@ -18,6 +18,8 @@ use ui_tokens::ThemeMode;
 pub(crate) struct ShellLaunch {
     pub(crate) locale: MobileLocale,
     pub(crate) today: String,
+    /// Local UTC offset in minutes, which places times on local calendar days.
+    pub(crate) utc_offset_minutes: i32,
     pub(crate) dark: bool,
     /// Extra composition that the app root runs on the new shell.
     pub(crate) configure: Option<affine_mobile::ShellConfigure>,
@@ -40,6 +42,7 @@ impl ShellLaunch {
         Self {
             locale: MobileLocale::parse(&code.to_ascii_lowercase()),
             today,
+            utc_offset_minutes,
             dark,
             configure: None,
         }
@@ -48,6 +51,7 @@ impl ShellLaunch {
     /// Deterministic showcase workspaces, shown until the host mounts the local workspaces.
     pub(crate) fn showcase_state(&self) -> MobileAppState {
         let mut state = seed_showcase_state(self.locale, self.theme(), &self.today);
+        state.utc_offset_minutes = self.utc_offset_minutes;
         state.settings.theme_preference = ThemePreference::System;
         state.system_dark = self.dark;
         state.search_query.clear();

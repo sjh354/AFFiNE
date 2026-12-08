@@ -8,10 +8,15 @@ use ui::{EntityInputHandler, point, px};
 
 use crate::{
     PlaygroundMode, PlaygroundTheme,
-    overlays::{ActiveSelection, EquationTarget, KeyboardToolbarAction, OverlayEvent},
+    overlays::{
+        ActiveSelection, EquationTarget, KeyboardToolbarAction, OverlayEvent, SlashCommand,
+    },
 };
 
-use super::tests::MobileSession;
+use super::{
+    tests::MobileSession,
+    tests_keyboard_toolbar_panels::{open_phone, reset_toolbar_dismissed},
+};
 
 pub(super) fn select_body(session: &MobileSession) {
     session.overlay(OverlayEvent::SetSelection(Some(ActiveSelection::caret(
@@ -517,4 +522,53 @@ fn render_mobile_embed_evidence() {
             );
         }
     }
+}
+
+#[test]
+fn media_pickers_from_the_more_panel_keep_the_keyboard_down() {
+    for action in [
+        KeyboardToolbarAction::Image,
+        KeyboardToolbarAction::Attachment,
+        KeyboardToolbarAction::Slash(SlashCommand::Image),
+        KeyboardToolbarAction::Slash(SlashCommand::Pdf),
+        KeyboardToolbarAction::Slash(SlashCommand::Attachment),
+    ] {
+        let session = MobileSession::open(390, 844, PlaygroundTheme::Light);
+        more_panel(&session);
+        session.overlay(OverlayEvent::KeyboardToolbar(action));
+        let panel = session.view(|v| v.overlays().keyboard_toolbar_active_panel());
+        assert_eq!(panel, None, "{action:?}");
+        assert!(!session.view(|v| v.wants_software_keyboard()), "{action:?}");
+    }
+}
+
+#[test]
+fn toolbar_actions_that_move_the_selection_keep_a_dismissed_keyboard_down() {
+    let session = open_phone();
+    select_body(&session);
+    session.type_into_field("x");
+    reset_toolbar_dismissed(&session);
+    let keeps_keyboard_down = |action: KeyboardToolbarAction| {
+        session.overlay(OverlayEvent::KeyboardToolbar(action));
+        let kept = session.view(|v| !v.wants_software_keyboard() && v.keyboard_toolbar_visible());
+        assert!(kept, "{action:?}");
+    };
+    for action in [
+        KeyboardToolbarAction::Undo,
+        KeyboardToolbarAction::Redo,
+        KeyboardToolbarAction::Indent,
+        KeyboardToolbarAction::Outdent,
+    ] {
+        keeps_keyboard_down(action);
+    }
+    assert!(session.text("showcase-intro").plain.starts_with('x'));
+    for action in [
+        KeyboardToolbarAction::Copy,
+        KeyboardToolbarAction::Duplicate,
+        KeyboardToolbarAction::Delete,
+    ] {
+        keeps_keyboard_down(action);
+    }
+    select_body(&session);
+    assert!(session.view(|v| v.wants_software_keyboard()));
 }

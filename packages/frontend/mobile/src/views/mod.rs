@@ -146,6 +146,8 @@ pub struct MobileShellView {
     last_viewport: (f32, f32),
     last_safe_area: SafeAreaMetrics,
     page_editor: page_editor::EmbeddedPageEditor,
+    /// `PlaygroundView::keyboard_toolbar_notify_state` of the page editor at its last change.
+    keyboard_toolbar_state: u8,
     pub(super) card_swipe: Option<(String, String, ui::Pixels)>,
     sheet_gesture: sheet_motion::SheetGesture,
     pub(crate) public_reader: Option<crate::public_reader::SharedPublicReader>,
@@ -203,6 +205,7 @@ impl MobileShellView {
             last_viewport: (390.0, 844.0),
             last_safe_area: SafeAreaMetrics::default(),
             page_editor: page_editor::EmbeddedPageEditor::default(),
+            keyboard_toolbar_state: 0,
             card_swipe: None,
             sheet_gesture: sheet_motion::SheetGesture::default(),
             public_reader: None,
@@ -391,6 +394,19 @@ impl MobileShellView {
         self.now_ms(cx)
     }
 
+    /// Draw again when the page editor changes what decides its keyboard toolbar, which the tab
+    /// bar gives way to, also when its document did not change.
+    fn follow_keyboard_toolbar(
+        &mut self,
+        editor: &ui::Entity<playground::PlaygroundView>,
+        cx: &mut Context<Self>,
+    ) {
+        let state = editor.read(cx).keyboard_toolbar_notify_state();
+        if std::mem::replace(&mut self.keyboard_toolbar_state, state) != state {
+            cx.notify();
+        }
+    }
+
     pub(crate) fn now_ms(&mut self, cx: &Context<Self>) -> f64 {
         let now = cx.background_executor().now();
         let origin = *self.clock_origin.get_or_insert(now);
@@ -504,6 +520,33 @@ impl Render for MobileShellView {
         let search_focused = self.search_focus.is_focused(window);
 
         let chrome = self.resolve_page_chrome(viewport_w, viewport_h);
+        let editor_entity = match self.state.route.clone() {
+            MobileRoute::Page(doc_id) => {
+                let editor = self
+                    .page_editor
+                    .sync(&mut self.state, &doc_id, content_w, window, cx);
+                #[cfg(not(target_family = "wasm"))]
+                self.bind_native_media(cx);
+                editor
+            }
+            _ => None,
+        };
+        // An overlay sheet over the page takes the focus from the editor, so its keyboard goes
+        // down.
+        if (editor_entity.is_some() || self.state.active_sheet.takes_text())
+            && self.state.active_sheet != MobileSheet::None
+            && !self.search_focus.is_focused(window)
+        {
+            window.focus(&self.search_focus, cx);
+        }
+        // The editor reads the keyboard from the insets that this shell resolved. Its keyboard
+        // toolbar and their panels keep the bottom edge after the keyboard goes down.
+        self.state.page_session.keyboard_toolbar_visible =
+            editor_entity.as_ref().is_some_and(|editor| {
+                editor.update(cx, |pv, _| {
+                    pv.sync_host_keyboard(keyboard, content_w, window)
+                })
+            });
         let show_tabbar = self
             .state
             .shows_tabbar(viewport_w, viewport_h, keyboard > 0.0);
@@ -512,7 +555,6 @@ impl Render for MobileShellView {
         } else {
             0.0
         };
-        let mut editor_mounted = false;
         let mut editor_owns_bottom = false;
         let body: ui::AnyElement = match self.state.route.clone() {
             MobileRoute::Home => home_tree::render_home(
@@ -570,17 +612,8 @@ impl Render for MobileShellView {
             )
             .into_any_element(),
             MobileRoute::Page(doc_id) => {
-                let editor_entity =
-                    self.page_editor
-                        .sync(&mut self.state, &doc_id, content_w, window, cx);
-                #[cfg(not(target_family = "wasm"))]
-                self.bind_native_media(cx);
-                if let Some(editor) = &editor_entity {
-                    editor_mounted = true;
-                    editor_owns_bottom = self.state.page_view_mode(&doc_id) == DocMode::Page;
-                    // The editor reads the keyboard from the insets that this shell resolved.
-                    editor.update(cx, |pv, _| pv.set_host_ime_bottom(keyboard));
-                }
+                editor_owns_bottom =
+                    editor_entity.is_some() && self.state.page_view_mode(&doc_id) == DocMode::Page;
                 page::render_page(
                     &mut self.state,
                     &doc_id,
@@ -624,14 +657,6 @@ impl Render for MobileShellView {
                 ..SafeAreaEdges::all()
             },
         );
-        // An overlay sheet over the page takes the focus from the editor, so its keyboard goes
-        // down.
-        if (editor_mounted || self.state.active_sheet.takes_text())
-            && self.state.active_sheet != MobileSheet::None
-            && !self.search_focus.is_focused(window)
-        {
-            window.focus(&self.search_focus, cx);
-        }
 
         let mut root = div()
             .id("mobile.shell.root")

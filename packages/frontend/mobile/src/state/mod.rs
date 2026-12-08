@@ -290,6 +290,8 @@ pub struct MobileAppState {
     /// Measured scroll viewport and content heights of the open sheet.
     pub sheet_extent: SheetScrollExtent,
     pub today_date: String,
+    /// Local UTC offset of the host in minutes, which places times on local calendar days.
+    pub utc_offset_minutes: i32,
     pub selected_journal_date: String,
     pub search_query: String,
     pub search_selection: Range<usize>,

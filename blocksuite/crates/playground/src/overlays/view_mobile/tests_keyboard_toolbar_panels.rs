@@ -16,7 +16,7 @@ use super::{
     tests_keyboard_ime::{select_body, setup_caption},
 };
 
-fn open_phone() -> MobileSession {
+pub(super) fn open_phone() -> MobileSession {
     MobileSession::open_with_options(
         390,
         844,
@@ -52,7 +52,7 @@ fn reset_toolbar_with_panel(session: &MobileSession) {
     assert!(session.view(|v| v.overlays().keyboard_toolbar_active_panel().is_some()));
 }
 
-fn reset_toolbar_dismissed(session: &MobileSession) {
+pub(super) fn reset_toolbar_dismissed(session: &MobileSession) {
     select_body(session);
     let ready = session.frame();
     session.click_id(&ready, "overlay.keyboard_toolbar.dismiss");

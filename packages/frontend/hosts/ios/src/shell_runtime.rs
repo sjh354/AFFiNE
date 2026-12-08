@@ -547,6 +547,30 @@ mod tests {
         assert_eq!(CALLS.load(Ordering::SeqCst), 1);
     }
 
+    #[test]
+    fn new_shell_takes_the_local_date_and_utc_offset_of_the_launch() {
+        // Launch at 2025-11-24 16:00 UTC. `(UTC offset in minutes, local date)`
+        for (offset, today) in [
+            (480, "2025-11-25"),
+            (-300, "2025-11-24"),
+            (330, "2025-11-24"),
+        ] {
+            let launch = ShellLaunch::new("en-US", 1_764_000_000_000, offset, false);
+            let rt = IosEditorRuntime::new_shell(390.0, 844.0, 3.0, FormFactor::Phone, &launch)
+                .expect("shell runtime");
+            let shell = rt.root.shell().expect("shell");
+            let state = rt
+                .app
+                .update(|cx| {
+                    shell.read_with(cx, |s, _| {
+                        (s.state.utc_offset_minutes, s.state.today_date.clone())
+                    })
+                })
+                .expect("read the shell");
+            assert_eq!(state, (offset, today.to_string()));
+        }
+    }
+
     fn open_sheet(rt: &mut IosEditorRuntime, sheet: MobileSheet) {
         if let Some(shell) = rt.root.shell() {
             let _ = rt.app.update(|cx| {

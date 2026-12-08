@@ -44,6 +44,76 @@ impl PlaygroundView {
         self.ime_insets.host_override = height_px.max(0.0);
     }
 
+    /// Apply the keyboard height that the host resolved before the view draws, and report
+    /// whether the keyboard toolbar or one of its panels shows with it in a viewport
+    /// `viewport_width` wide. A host that lays out around the toolbar reads this before its own
+    /// layout, so it never lags a frame behind.
+    pub fn sync_host_keyboard(
+        &mut self,
+        height_px: f32,
+        viewport_width: f32,
+        window: &Window,
+    ) -> bool {
+        self.set_host_ime_bottom(height_px);
+        self.sync_ime_insets(window);
+        self.sync_keyboard_toolbar_visible(viewport_width, window);
+        self.keyboard_toolbar_visible()
+    }
+
+    /// What decides the keyboard toolbar apart from the window focus and insets, as bits. A
+    /// host that lays out around the toolbar draws again when they change.
+    pub fn keyboard_toolbar_notify_state(&self) -> u8 {
+        [
+            self.mode == crate::PlaygroundMode::Page,
+            self.page_readonly,
+            self.editor.selection.is_some(),
+            self.keyboard_toolbar_dismissed,
+            self.overlays.keyboard_toolbar_active_panel().is_some(),
+            self.table_cell.is_some(),
+            self.database_record_sheet.is_some(),
+            self.keyboard_toolbar_visible(),
+        ]
+        .into_iter()
+        .fold(0, |bits, on| bits << 1 | u8::from(on))
+    }
+
+    /// Whether the docked table toolbar of an editable focused table cell takes the slot of
+    /// the keyboard toolbar.
+    pub(super) fn table_bar_owns_keyboard_slot(&self, viewport_width: f32) -> bool {
+        super::uses_mobile_keyboard_slot(self.is_touch_host(), self.hide_chrome, viewport_width)
+            && self.database_record_sheet.is_none()
+            && self.table_cell.is_some()
+            && !self.table_is_readonly()
+    }
+
+    /// Show the keyboard toolbar for a writable Page-mode text selection that has the editor
+    /// focus, in the mobile slot or over the software keyboard, until `Dismiss`. A record sheet
+    /// or the table toolbar takes its place. A toolbar that shows reveals the caret, and one
+    /// that hides forgets that `Dismiss` took the keyboard down.
+    pub(super) fn sync_keyboard_toolbar_visible(&mut self, viewport_width: f32, window: &Window) {
+        let mobile_slot = super::uses_mobile_keyboard_slot(
+            self.is_touch_host(),
+            self.hide_chrome,
+            viewport_width,
+        );
+        let visible = self.mode == crate::PlaygroundMode::Page
+            && self.database_record_sheet.is_none()
+            && !self.table_bar_owns_keyboard_slot(viewport_width)
+            && !self.page_readonly
+            && (mobile_slot || self.effective_ime_bottom(window) > 0.0)
+            && self.editor.selection.is_some()
+            && self.editor_focus.is_focused(window)
+            && !self.keyboard_toolbar_dismissed;
+        let was_visible = self.overlays.keyboard_toolbar_visible();
+        if visible && !was_visible {
+            self.editor.reveal = true;
+        }
+        if was_visible && !visible {
+            self.ime_insets.keyboard_hidden_by_toolbar = false;
+        }
+        self.overlays.set_keyboard_toolbar_visible(visible);
+    }
+
     pub(crate) fn effective_ime_bottom(&self, window: &Window) -> f32 {
         f32::from(window.insets().ime.bottom)
             .max(self.ime_insets.host_override)

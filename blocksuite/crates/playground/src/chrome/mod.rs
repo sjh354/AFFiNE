@@ -103,37 +103,10 @@ impl PlaygroundView {
                 .child(self.render_status(palette, &geometry))
                 .into_any_element();
         };
-        let was_toolbar_visible = self.overlays.keyboard_toolbar_visible();
         let was_panel_open = self.overlays.keyboard_toolbar_active_panel().is_some();
-        let live_kb_inset = self.effective_ime_bottom(window);
-        let is_mobile_slot =
-            uses_mobile_keyboard_slot(self.is_touch_host(), self.hide_chrome, viewport_width);
-        let table_bar_owns_slot = is_mobile_slot
-            && self.database_record_sheet.is_none()
-            && self.table_cell.is_some()
-            && !self.table_is_readonly();
-        let block_bar_owns_slot = is_mobile_slot
-            && self.database_record_sheet.is_none()
-            && self.editor.selection.is_none()
-            && (self.selected_image_block_id(&layout).is_some()
-                || self.selected_bookmark_block_id(&layout).is_some()
-                || self.selected_embed_block_id(&layout).is_some()
-                || self.selected_callout_block_id(&layout).is_some());
-        let next_kb_visible = !self.database_record_sheet.is_some()
-            && !table_bar_owns_slot
-            && !block_bar_owns_slot
-            && !self.page_readonly
-            && (is_mobile_slot || live_kb_inset > 0.0)
-            && self.editor.selection.is_some()
-            && self.editor_focus.is_focused(window)
-            && !self.keyboard_toolbar_dismissed;
-        self.overlays.set_keyboard_toolbar_visible(next_kb_visible);
-        if was_toolbar_visible && !next_kb_visible {
-            self.ime_insets.keyboard_hidden_by_toolbar = false;
-        }
-        if (!was_toolbar_visible && self.overlays.keyboard_toolbar_visible())
-            || (!was_panel_open && self.overlays.keyboard_toolbar_active_panel().is_some())
-        {
+        let table_bar_owns_slot = self.table_bar_owns_keyboard_slot(viewport_width);
+        self.sync_keyboard_toolbar_visible(viewport_width, window);
+        if !was_panel_open && self.overlays.keyboard_toolbar_active_panel().is_some() {
             self.editor.reveal = true;
         }
         let bottom_inset = self.ime_insets.last_bottom;

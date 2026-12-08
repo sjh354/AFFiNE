@@ -493,6 +493,7 @@ impl EmbeddedPageEditor {
                     if syncing_obs.get() {
                         return;
                     }
+                    shell.follow_keyboard_toolbar(&editor, cx);
                     let crate::state::MobileRoute::Page(active_doc_id) = shell.state.route.clone()
                     else {
                         return;

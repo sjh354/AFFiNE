@@ -2558,6 +2558,183 @@ fn tabbar_hides_while_the_software_keyboard_is_up() {
     }
 }
 
+/// Run `f` on the embedded page editor, then draw a frame.
+fn with_page_editor<R>(
+    t: &TestApp,
+    f: impl FnOnce(
+        &mut playground::PlaygroundView,
+        &mut ui::Window,
+        &mut ui::Context<playground::PlaygroundView>,
+    ) -> R,
+) -> R {
+    let out = t
+        .app
+        .update(|cx| {
+            t.window_handle.update(cx, |v, window, cx| {
+                let editor = v.page_editor().expect("embedded editor").clone();
+                editor.update(cx, |pv, cx| f(pv, window, cx))
+            })
+        })
+        .unwrap();
+    t.platform.run_until_parked();
+    t.headless_win.request_frame();
+    t.platform.run_until_parked();
+    out
+}
+
+fn shows_tabbar(t: &TestApp) -> bool {
+    let shown = t.has_element("mobile.tab.home");
+    let published = t.read(|v, _| v.published_a11y_tree().nodes.contains_key("app.nav.tabbar"));
+    assert_eq!(
+        shown, published,
+        "the accessibility tree follows the drawn tab bar"
+    );
+    shown
+}
+
+#[test]
+fn tabbar_stays_hidden_while_the_keyboard_toolbar_or_its_panel_holds_the_bottom_edge() {
+    let bottom = |t: &TestApp, id: &str| element_bounds(t, id).map(|(_, y, _, h)| (y + h).round());
+    let wants_keyboard = |t: &TestApp| with_page_editor(t, |pv, _, _| pv.wants_software_keyboard());
+    let t = TestApp::launch(390, 844, MobileLocale::En);
+    t.click_id("mobile.home.doc.doc-arch");
+    set_bottom_insets(&t, 34.0, 0.0);
+    assert!(shows_tabbar(&t));
+    click_editor_body(&t);
+    set_bottom_insets(&t, 34.0, 300.0);
+    assert!(!shows_tabbar(&t));
+
+    // `+` replaces the keyboard with its panel, which docks on the bottom edge.
+    t.click_id("overlay.keyboard_toolbar.more_panel");
+    set_bottom_insets(&t, 34.0, 0.0);
+    assert!(!wants_keyboard(&t));
+    assert!(!shows_tabbar(&t));
+    // The editor reads the safe area from the window, which has none in a headless run.
+    assert_eq!(bottom(&t, "overlay.keyboard_toolbar.panel"), Some(844.0));
+
+    // A tap in the text closes the panel and asks for the keyboard again.
+    click_editor_body(&t);
+    assert!(!t.has_element("overlay.keyboard_toolbar.panel"));
+    assert!(wants_keyboard(&t));
+    assert!(!shows_tabbar(&t));
+
+    // `Dismiss` takes the keyboard down and keeps the toolbar on the bottom edge.
+    set_bottom_insets(&t, 34.0, 300.0);
+    t.click_id("overlay.keyboard_toolbar.dismiss");
+    set_bottom_insets(&t, 34.0, 0.0);
+    assert!(!wants_keyboard(&t));
+    assert!(!shows_tabbar(&t));
+    assert_eq!(bottom(&t, "overlay.keyboard_toolbar"), Some(844.0));
+
+    // A caption takes the text focus and asks for the keyboard again.
+    with_page_editor(&t, |pv, window, cx| {
+        pv.edit_page(cx, |page| {
+            page.add_block(
+                "caption-code",
+                blocksuite_playground_doc::schema::BlockSpec::Code {
+                    text: "let total = 1;".into(),
+                    language: Some("rust".into()),
+                    caption: "Total".into(),
+                },
+                Some("note-root"),
+                Some(0),
+                5_000_000,
+            )
+        })
+        .expect("add a captioned block");
+        pv.dispatch_overlay(
+            playground::overlays::OverlayEvent::EditCaption {
+                block_id: "caption-code".into(),
+            },
+            window,
+            cx,
+        );
+    });
+    assert!(t.has_element("page.caption_focus"));
+    assert!(wants_keyboard(&t));
+    set_bottom_insets(&t, 34.0, 300.0);
+    assert!(!shows_tabbar(&t));
+
+    // Back on Home with the keyboard down the tab bar shows again.
+    set_bottom_insets(&t, 34.0, 0.0);
+    t.click_id("mobile.page.back_btn");
+    assert!(shows_tabbar(&t));
+}
+
+#[test]
+fn tabbar_follows_the_keyboard_toolbar_in_the_same_frame_without_a_keyboard() {
+    use affine_mobile::state::DocMode;
+
+    // `(drawn, published)`: the tab bar in the frame and in the accessibility tree.
+    let tabbar = |t: &TestApp| {
+        let drawn = t.has_element("mobile.tab.home");
+        let published = t.read(|v, _| v.published_a11y_tree().nodes.contains_key("app.nav.tabbar"));
+        (drawn, published)
+    };
+    // A tap in the text shows the toolbar and hides the tab bar before any keyboard comes up.
+    let t = TestApp::launch(390, 844, MobileLocale::En);
+    t.click_id("mobile.home.doc.doc-arch");
+    set_bottom_insets(&t, 34.0, 0.0);
+    click_editor_body(&t);
+    assert!(t.has_element("overlay.keyboard_toolbar"));
+    assert_eq!(tabbar(&t), (false, false), "tap in the text");
+
+    // `(step, action, published)`: each leaves the toolbar that `Dismiss` kept on the bottom
+    // edge, and the tab bar comes back in the next frame. A sheet is modal, so the
+    // accessibility tree leaves out the tab bar under it.
+    let clear_selection = |t: &TestApp| {
+        t.app
+            .update(|cx| {
+                t.window_handle.update(cx, |v, window, cx| {
+                    let editor = v.page_editor().expect("embedded editor").clone();
+                    editor.update(cx, |pv, cx| {
+                        pv.dispatch_overlay(
+                            playground::overlays::OverlayEvent::SetSelection(None),
+                            window,
+                            cx,
+                        );
+                    });
+                })
+            })
+            .unwrap();
+        t.platform.run_until_parked();
+    };
+    let read_only = |t: &TestApp| t.click_id("mobile.page.readonly_toggle");
+    let doc_actions = |t: &TestApp| t.click_id("mobile.page.more_btn");
+    let edgeless = |t: &TestApp| {
+        t.app
+            .update(|cx| {
+                t.window_handle.update(cx, |v, _, cx| {
+                    let now_ms = v.clock_ms(cx);
+                    v.state
+                        .set_page_view_mode("doc-arch", DocMode::Edgeless, now_ms);
+                    cx.notify();
+                })
+            })
+            .unwrap();
+        t.platform.run_until_parked();
+    };
+    let steps: [(&str, &dyn Fn(&TestApp), bool); 4] = [
+        ("clear the selection", &clear_selection, true),
+        ("read-only", &read_only, true),
+        ("doc actions", &doc_actions, false),
+        ("edgeless", &edgeless, true),
+    ];
+    for (step, action, published) in steps {
+        let t = TestApp::launch(390, 844, MobileLocale::En);
+        t.click_id("mobile.home.doc.doc-arch");
+        set_bottom_insets(&t, 34.0, 0.0);
+        click_editor_body(&t);
+        set_bottom_insets(&t, 34.0, 300.0);
+        t.click_id("overlay.keyboard_toolbar.dismiss");
+        set_bottom_insets(&t, 34.0, 0.0);
+        assert!(t.has_element("overlay.keyboard_toolbar"), "{step}");
+        assert_eq!(tabbar(&t), (false, false), "{step}: dismissed");
+        action(&t);
+        assert_eq!(tabbar(&t), (true, published), "{step}");
+    }
+}
+
 #[test]
 fn native_selection_ui_takes_the_caret_from_the_gpu_editor() {
     // `(selection UI of the host, the GPU editor draws the caret)`
@@ -3930,6 +4107,8 @@ async fn copied_explorer_document_opens_and_accepts_edits_after_sqlite_reopen() 
     tap_first_semantic_body_at(&t, "source page");
     page_ime_text(&t, Some("Source body"), 11);
 
+    // The keyboard toolbar holds the bottom edge while the page has the text focus.
+    t.click_id("mobile.page.back_btn");
     t.click_id("mobile.tab.explorer");
     let menu = format!("mobile.explorer.card_menu.mobile.explorer.doc.14:ws-mobile-rust{source}");
     t.click_id(&menu);

@@ -429,6 +429,7 @@ pub fn seed_showcase_state(
         page_scroll_y: 0.0,
         sheet_scroll_y: 0.0,
         today_date: today_date.to_string(),
+        utc_offset_minutes: 0,
         selected_journal_date: today_date.to_string(),
         search_query: match locale {
             MobileLocale::En | MobileLocale::RtlFallback => "Sync".into(),

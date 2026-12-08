@@ -169,6 +169,20 @@ impl PlaygroundView {
             .selection
             .as_ref()
             .map(|sel| sel.focus.block_id.clone());
+        // These actions move the selection, which clears the keyboard state. A keyboard that
+        // `Dismiss` hid stays down for them; a tap in the text brings it back.
+        let keep_keyboard_hidden = self.ime_insets.keyboard_hidden_by_toolbar
+            && self.overlays.keyboard_toolbar_active_panel().is_none()
+            && matches!(
+                action,
+                KeyboardToolbarAction::Undo
+                    | KeyboardToolbarAction::Redo
+                    | KeyboardToolbarAction::Indent
+                    | KeyboardToolbarAction::Outdent
+                    | KeyboardToolbarAction::Copy
+                    | KeyboardToolbarAction::Duplicate
+                    | KeyboardToolbarAction::Delete
+            );
         match action {
             KeyboardToolbarAction::ToggleMorePanel
             | KeyboardToolbarAction::ToggleTurnIntoPanel
@@ -246,10 +260,11 @@ impl PlaygroundView {
                 let Some(id) = block_id else {
                     return;
                 };
-                if matches!(
+                let picker = matches!(
                     cmd,
                     SlashCommand::Attachment | SlashCommand::Pdf | SlashCommand::Image
-                ) {
+                );
+                if picker {
                     self.overlays.close_keyboard_toolbar_panel();
                     cx.notify();
                 } else {
@@ -259,6 +274,9 @@ impl PlaygroundView {
                     let _ = self.run_extended_slash_command(&id, cmd, false, window, cx);
                 } else {
                     let _ = self.run_slash_command(&id, cmd, false, window, cx);
+                }
+                if picker {
+                    self.keep_keyboard_down_under_picker(window);
                 }
             }
             KeyboardToolbarAction::EquationBlock => {
@@ -276,6 +294,7 @@ impl PlaygroundView {
             KeyboardToolbarAction::Image => {
                 self.overlays.close_keyboard_toolbar_panel();
                 self.trigger_image_picker_from_toolbar(cx);
+                self.keep_keyboard_down_under_picker(window);
                 cx.notify();
             }
             KeyboardToolbarAction::Bookmark => {
@@ -328,6 +347,7 @@ impl PlaygroundView {
                 self.overlays.close_keyboard_toolbar_panel();
                 cx.notify();
                 let _ = self.run_slash_command(&id, SlashCommand::Attachment, false, window, cx);
+                self.keep_keyboard_down_under_picker(window);
             }
             KeyboardToolbarAction::DatabaseTableView => {
                 let Some(id) = block_id else { return };
@@ -375,7 +395,17 @@ impl PlaygroundView {
                 cx.notify();
             }
         }
+        if keep_keyboard_hidden {
+            self.ime_insets.keyboard_hidden_by_toolbar = true;
+        }
         self.sync_keyboard_toolbar_state();
+    }
+
+    /// A file or image picker of the host covers the page, so the closed panel gives no keyboard
+    /// back. The picked file or a tap in the text brings it back.
+    fn keep_keyboard_down_under_picker(&mut self, window: &mut Window) {
+        self.ime_insets.keyboard_hidden_by_toolbar = true;
+        window.notify_text_selection_changed(&self.editor_focus);
     }
 
     /// Whether the docked mobile keyboard toolbar strip or any of its tool panels is visible.

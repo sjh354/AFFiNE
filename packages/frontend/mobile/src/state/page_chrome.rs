@@ -341,12 +341,15 @@ impl MobileAppState {
 
     /// Untrashed documents created and updated on the journal date of `doc_id`, oldest first
     /// and then by ID (`sortPagesByDate`), or `None` when the document is no journal. The day
-    /// is the UTC day until the hosts pass their UTC offset, as the times of `Doc Info` are.
+    /// is the local calendar day of the host's UTC offset (`utc_offset_minutes`).
     pub fn journal_activity(&self, doc_id: &str) -> Option<JournalActivity> {
         let date = self.doc_by_id(doc_id)?.journal_date.as_deref()?;
-        let start = crate::views::journal_day_start_ms(date);
+        // The UTC instant at which the local day starts.
+        let start = crate::views::journal_day_start_ms(date)
+            .saturating_sub(i64::from(self.utc_offset_minutes).saturating_mul(60_000));
         let ws = self.active_workspace();
-        let on_day = |ms: Option<i64>| ms.filter(|ms| (start..start + DAY_MS).contains(ms));
+        let on_day =
+            |ms: Option<i64>| ms.filter(|ms| (start..start.saturating_add(DAY_MS)).contains(ms));
         let mut created = Vec::new();
         let mut updated = Vec::new();
         for doc in ws.docs().iter().filter(|doc| !doc.trashed) {
@@ -620,6 +623,39 @@ mod tests {
         assert!(state.activate_journal_activity("doc-sync", 5.0));
         assert_eq!(state.active_sheet, MobileSheet::None);
         assert_eq!(state.route, MobileRoute::Page("doc-sync".into()));
+    }
+
+    #[test]
+    fn journal_activity_buckets_times_by_the_local_day_of_the_host_offset() {
+        const DAY_START_UTC: i64 = 1_763_942_400_000; // 2025-11-24 00:00 UTC
+        const MIN: i64 = 60_000;
+        // `(UTC offset in minutes, creation time, listed on the journal day 2025-11-24)`
+        for (offset, created, listed) in [
+            (0, DAY_START_UTC - 30 * MIN, false),
+            // 07:30 on 2025-11-24 in UTC+8 is still 2025-11-23 in UTC.
+            (480, DAY_START_UTC - 30 * MIN, true),
+            (480, DAY_START_UTC + 23 * 60 * MIN + 30 * MIN, false),
+            // 22:00 on 2025-11-24 in UTC-5 is already 2025-11-25 in UTC.
+            (-300, DAY_START_UTC + 27 * 60 * MIN, true),
+            (-300, DAY_START_UTC + 30 * MIN, false),
+            // UTC+5:30 starts the day 5.5 hours before UTC does.
+            (330, DAY_START_UTC - 330 * MIN, true),
+            (330, DAY_START_UTC - 330 * MIN - 1, false),
+            (330, DAY_START_UTC + 24 * 60 * MIN - 330 * MIN - 1, true),
+        ] {
+            let mut state = state_on("2025-11-24");
+            state.utc_offset_minutes = offset;
+            state
+                .active_workspace_mut()
+                .doc_created_ms
+                .insert("doc-sync".into(), created);
+            let activity = state.journal_activity("doc-journal").expect("journal");
+            assert_eq!(
+                activity.created.iter().any(|id| id == "doc-sync"),
+                listed,
+                "offset {offset}, created {created}"
+            );
+        }
     }
 
     #[test]

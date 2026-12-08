@@ -1,23 +1,29 @@
 //! Offscreen evidence of the page chrome (`mobile-harness page-chrome-gallery --out <dir>`):
 //! the header before and after the page scrolls past its title (with `Share` and the
 //! `Read-only` eye), `Doc Info` with its properties and expanded outgoing links,
-//! `Today's activity` of a journal, and the immersive chrome of a landscape Edgeless page, in
-//! light and dark. `Doc Info` shows its `Backlinks` and `Outgoing links` expanded.
+//! `Today's activity` of a journal, the immersive chrome of a landscape Edgeless page, and
+//! the keyboard toolbar that holds the bottom edge without the tab bar (its `+` panel open, and
+//! the toolbar after `Dismiss` took the keyboard down), in light and dark. `Doc Info` shows its
+//! `Backlinks` and `Outgoing links` expanded.
+
+use std::time::Duration;
 
 use affine_client::domain::PropertyKind;
 use affine_mobile::{
     MobileLocale, MobileSheet, MobileShellView, seed_showcase_state,
     state::{DocMode, MobileDocProperty},
 };
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, ensure};
 use blocksuite_playground_doc::{
     schema::{BlockSpec, ParagraphType},
     session::PageDocSession,
 };
-use ui::Context;
+use playground::overlays::{KeyboardToolbarAction, OverlayEvent};
+use ui::{Context, Edges, WindowInsets, px};
 use ui_tokens::ThemeMode;
 
 use super::{
+    MobileSession,
     collab_gallery::{DOC, ViewSetup, cloud_view},
     shell_gallery::GalleryArgs,
     start_session,
@@ -232,8 +238,102 @@ const SHOTS: [Shot; 7] = [
     ),
 ];
 
+/// Report the safe area of a 390 × 844 phone and a `keyboard` software keyboard.
+fn set_keyboard(session: &MobileSession, keyboard: f32) -> Result<()> {
+    session.update_view(|view, _| {
+        view.set_insets_override(Some(WindowInsets {
+            safe_area: Edges {
+                top: px(47.0),
+                bottom: px(34.0),
+                ..Edges::default()
+            },
+            ime: Edges {
+                bottom: px(keyboard),
+                ..Edges::default()
+            },
+            ..WindowInsets::default()
+        }));
+    })?;
+    session.draw();
+    Ok(())
+}
+
+/// Send `event` to the page editor, as a tap on its keyboard toolbar does.
+fn editor_event(session: &MobileSession, event: Option<OverlayEvent>) -> Result<()> {
+    session.app.update(|cx| {
+        session.window_handle.update(cx, |view, window, cx| {
+            let editor = view
+                .page_editor()
+                .context("the page shows no editor")?
+                .clone();
+            editor.update(cx, |editor, cx| match event {
+                Some(event) => editor.dispatch_overlay(event, window, cx),
+                None => editor.focus_first_text_block(window, cx),
+            });
+            anyhow::Ok(())
+        })
+    })??;
+    session.platform.run_until_parked();
+    session.draw();
+    Ok(())
+}
+
+/// The page with the keyboard down after `action`: the `+` panel or `Dismiss`.
+fn keyboard_shots(args: &GalleryArgs) -> Result<()> {
+    for (name, action) in [
+        (
+            "page-keyboard-panel",
+            KeyboardToolbarAction::ToggleMorePanel,
+        ),
+        ("page-keyboard-dismissed", KeyboardToolbarAction::Dismiss),
+    ] {
+        if args
+            .only
+            .as_deref()
+            .is_some_and(|only| !name.contains(only))
+        {
+            continue;
+        }
+        for (theme, suffix) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+            let state = seed_showcase_state(MobileLocale::En, theme, "2026-12-06");
+            let session = start_session(390, 844, 2.0, state)?;
+            session.update_state(|state| state.open_document("doc-arch", 0.0))?;
+            set_keyboard(&session, 0.0)?;
+            editor_event(&session, None)?;
+            set_keyboard(&session, 336.0)?;
+            editor_event(&session, Some(OverlayEvent::KeyboardToolbar(action)))?;
+            set_keyboard(&session, 0.0)?;
+            session.platform.advance_clock(Duration::from_millis(500));
+            session.draw();
+            let frame = session.frame()?;
+            ensure!(
+                !frame.elements.contains_key("mobile.tab.home"),
+                "{name}: the tab bar shows under the keyboard toolbar"
+            );
+            // The panel, or else the toolbar, docks on the bottom edge. The editor reads the
+            // safe area from the window, which has none offscreen.
+            let bottom = ["overlay.keyboard_toolbar.panel", "overlay.keyboard_toolbar"]
+                .into_iter()
+                .find_map(|id| frame.elements.get(id))
+                .context("the keyboard toolbar is down")?;
+            ensure!(
+                (bottom.bounds.y + bottom.bounds.height).round() == 844.0,
+                "{name}: the keyboard toolbar leaves the bottom edge"
+            );
+            let path = args.out_dir.join(format!("{name}-{suffix}.png"));
+            let glyphs = session.render_png(&path, args.fast_png)?;
+            println!(
+                "page-chrome-gallery: rendered {} (780x1688, {glyphs} glyphs)",
+                path.display()
+            );
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn run_page_chrome_gallery(args: GalleryArgs) -> Result<()> {
     std::fs::create_dir_all(&args.out_dir)?;
+    keyboard_shots(&args)?;
     for (name, width, height, date, setup, step) in SHOTS {
         if args
             .only

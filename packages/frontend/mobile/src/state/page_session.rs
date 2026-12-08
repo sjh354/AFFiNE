@@ -151,6 +151,9 @@ pub struct PageSession {
     pub(crate) immersive: Option<super::page_chrome::ImmersiveChrome>,
     /// What the open `Today's activity` lists.
     pub(crate) journal_activity: Option<super::JournalActivity>,
+    /// Whether the keyboard toolbar or one of its panels of the page editor shows, which owns
+    /// the bottom edge in place of the tab bar.
+    pub(crate) keyboard_toolbar_visible: bool,
 }
 
 #[derive(Clone, Debug)]
