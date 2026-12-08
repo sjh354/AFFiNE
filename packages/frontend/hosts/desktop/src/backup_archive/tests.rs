@@ -2,7 +2,10 @@ use std::{fs, future::Future, path::PathBuf, rc::Rc, task::Poll};
 
 use affine_client::block_search::sidecar_path;
 use affine_desktop::{LocalDocStore as _, doc_store::WorkspaceArchivePort as _};
-use affine_store::directory::DocMode;
+use affine_store::{
+    directory::DocMode,
+    sqlite::{SqliteDocStorage, millis_to_naive_utc},
+};
 use blocksuite_playground_doc::{read::BlockContent, try_random_client_id};
 use futures::{channel::oneshot, executor::block_on};
 use sqlx::{Connection as _, SqliteConnection};
@@ -13,9 +16,10 @@ use super::{
     DesktopWorkspaceArchive, archive_root,
     disk::{
         ARCHIVE_DB_FILE, ARCHIVE_META_FILE, ArchiveMeta, RESTORE_INTENT_FILE, RestoreIntent,
-        other_archive_references_original_id, prepare_restore_on_disk,
-        recover_interrupted_restores, remove_sqlite_and_sidecars,
+        other_archive_references_original_id, remove_sqlite_and_sidecars,
     },
+    recovery::recover_interrupted_restores,
+    restore::prepare_restore_on_disk,
 };
 use crate::{local_host::workspace_path, search::local_db, session_pool::WorkspaceSessionPool};
 
@@ -1022,8 +1026,8 @@ mod cases {
                 .put_blob(&ws_a, "unflushed-blob-2", b"blob-two-bytes")
                 .unwrap();
             win_store.push_update(&ws_a, "queued-doc", queued_doc_bytes.clone());
-            let (_, _, snap1) = pool.store.snapshot_workspace_for_archive(&ws_a).unwrap();
-            let (_, _, snap2) = pool.store.snapshot_workspace_for_archive(&ws_a).unwrap();
+            let (_, snap1) = pool.store.snapshot_workspace_for_archive(&ws_a).unwrap();
+            let (_, snap2) = pool.store.snapshot_workspace_for_archive(&ws_a).unwrap();
             assert_eq!(snap1.len(), 3);
             assert_eq!(snap2.len(), 3);
         });
@@ -1235,6 +1239,578 @@ mod cases {
             Some(ws_id.as_str())
         );
         assert!(!stale_staging.exists());
+
+        pool.close().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn summary_without_meta_reads_root_only_and_backfills_meta_without_loading_blobs() {
+        let (dir, data_dir, pool, app, shell) = open_pool_shell("summary-root-only");
+        app.update(|cx| {
+            shell.update(cx, |s, cx| {
+                assert!(s.state.store.rename_workspace("Root Only Archive"));
+                s.sync_editors(cx);
+            })
+        });
+        let doc_one = create_doc_with_text(&app, &shell, "First archived page", Some("Doc One"));
+        let doc_two = create_doc_with_text(&app, &shell, "Second archived page", Some("Doc Two"));
+        let ws_id = app
+            .update(|cx| shell.read_with(cx, |s, _| s.state.store.active_workspace().id.clone()));
+        let (_, win_store) = pool.window_store();
+        let big_blob = vec![0xABu8; 1024 * 1024];
+        win_store.put_blob(&ws_id, "big-blob", &big_blob).unwrap();
+        let archived_id = archive_and_delete_active(&pool, &app, &shell);
+
+        let port = pool.archive_port();
+        let initial = block_on(port.list_archived_workspaces()).unwrap();
+        assert_eq!(initial.len(), 1);
+        assert_eq!(
+            initial[0].original_workspace_id.as_deref(),
+            Some(archived_id.as_str())
+        );
+        let expected_count = initial[0].doc_count;
+        assert!(expected_count >= 2);
+        let archive_dir = archive_root(&data_dir).join(&initial[0].archive_id);
+        let meta_path = archive_dir.join(ARCHIVE_META_FILE);
+        assert!(meta_path.is_file());
+        fs::remove_file(&meta_path).unwrap();
+        assert!(!meta_path.exists());
+
+        // Add a second meta-less archive with an invalid blob mime (`X'ff'`) and corrupt
+        // non-root page bytes (`X'deadbeef'`) so any full-blob or full-doc scan would fail.
+        let legacy_dir = archive_root(&data_dir).join("legacy-no-meta");
+        fs::create_dir_all(&legacy_dir).unwrap();
+        let legacy_db = legacy_dir.join(ARCHIVE_DB_FILE);
+        fs::copy(archive_dir.join(ARCHIVE_DB_FILE), &legacy_db).unwrap();
+        let legacy_url = format!("sqlite://{}", legacy_db.display());
+        pool.store.runtime_handle().block_on(async {
+            let mut conn = SqliteConnection::connect(&legacy_url).await.unwrap();
+            sqlx::query(
+                "INSERT INTO blobs (key, data, mime, size) VALUES ('bad-mime-blob', randomblob(1048576), X'ff', 1048576)",
+            )
+            .execute(&mut conn)
+            .await
+            .unwrap();
+            sqlx::query("UPDATE snapshots SET data = X'deadbeef' WHERE doc_id = ?")
+                .bind(&doc_one)
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE snapshots SET data = X'deadbeef' WHERE doc_id = ?")
+                .bind(&doc_two)
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            conn.close().await.unwrap();
+        });
+
+        let listed = block_on(port.list_archived_workspaces()).unwrap();
+        assert_eq!(listed.len(), 2);
+        for item in &listed {
+            assert_eq!(item.name, "Root Only Archive");
+            assert_eq!(item.doc_count, expected_count);
+            assert!(item.file_size_bytes >= 1_048_576);
+        }
+        assert!(meta_path.is_file());
+        assert!(legacy_dir.join(ARCHIVE_META_FILE).is_file());
+
+        let backfilled: ArchiveMeta =
+            serde_json::from_slice(&fs::read(&meta_path).unwrap()).unwrap();
+        assert_eq!(backfilled.original_workspace_id, archived_id);
+        assert_eq!(backfilled.name, "Root Only Archive");
+        assert_eq!(backfilled.doc_count, expected_count);
+
+        // Corrupt storage.db contents after backfill: subsequent list hits archive-meta.json.
+        fs::write(archive_dir.join(ARCHIVE_DB_FILE), vec![0u8; 64]).unwrap();
+        let cached = block_on(port.list_archived_workspaces()).unwrap();
+        let first_cached = cached
+            .iter()
+            .find(|item| item.archive_id == initial[0].archive_id)
+            .unwrap();
+        assert_eq!(first_cached.name, "Root Only Archive");
+        assert_eq!(first_cached.doc_count, expected_count);
+
+        pool.close().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn archive_via_vacuum_into_preserves_original_doc_timestamps_and_merges_pending_writes() {
+        const HIST_TS_MS: i64 = 1_705_322_096_000;
+        let hist_ts = millis_to_naive_utc(HIST_TS_MS);
+
+        let (dir, data_dir, pool, app, shell) = open_pool_shell("vacuum-timestamps");
+        app.update(|cx| {
+            shell.update(cx, |s, cx| {
+                assert!(s.state.store.rename_workspace("Vacuum Archive WS"));
+                s.sync_editors(cx);
+            })
+        });
+        let doc_hist = create_doc_with_text(&app, &shell, "Historical paragraph", Some("Hist Doc"));
+        let doc_update =
+            create_doc_with_text(&app, &shell, "Before pending edit", Some("Update Doc"));
+        let doc_delete = create_doc_with_text(&app, &shell, "To be deleted", Some("Delete Doc"));
+        let ws_id = app
+            .update(|cx| shell.read_with(cx, |s, _| s.state.store.active_workspace().id.clone()));
+        let committed_blob = vec![0x3Cu8; 256 * 1024];
+        let (_, win_store) = pool.window_store();
+        win_store
+            .put_blob(&ws_id, "committed-blob", &committed_blob)
+            .unwrap();
+        pool.save().unwrap();
+
+        let source_db = workspace_path(&data_dir, &ws_id).unwrap();
+        let source_url = format!("sqlite://{}", source_db.display());
+        pool.close().unwrap();
+        drop(shell);
+        drop(pool);
+
+        // Compact `doc_hist` into `snapshots` and stamp historical timestamps on disk.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let storage = SqliteDocStorage::new(source_db.to_string_lossy().into_owned());
+            assert!(storage.get_doc(&doc_hist).await.unwrap().is_some());
+            storage.checkpoint().await.unwrap();
+            storage.close().await;
+
+            let mut conn = SqliteConnection::connect(&source_url).await.unwrap();
+            let snap_res = sqlx::query("UPDATE snapshots SET updated_at = ? WHERE doc_id = ?")
+                .bind(hist_ts)
+                .bind(&doc_hist)
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            assert_eq!(snap_res.rows_affected(), 1);
+            let clock_res = sqlx::query("UPDATE clocks SET timestamp = ? WHERE doc_id = ?")
+                .bind(hist_ts)
+                .bind(&doc_hist)
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            assert_eq!(clock_res.rows_affected(), 1);
+            conn.close().await.unwrap();
+        });
+        drop(rt);
+
+        let pool = WorkspaceSessionPool::open(&data_dir, &[], Rc::new(|| NOW_MS)).unwrap();
+        let app =
+            Application::with_platform(HeadlessPlatform::new(900, 600, 1.0)).run_embedded(|_| {});
+        let boot = pool.boot(None, ThemeMode::Light).unwrap();
+        let shell = app.update(|cx| cx.new(|cx| boot.mount(cx).0));
+        app.update(|cx| pool.deliver(cx));
+        app.update(|cx| {
+            shell.update(cx, |s, _| {
+                let idx = s
+                    .state
+                    .store
+                    .workspaces
+                    .iter()
+                    .position(|w| w.id == ws_id)
+                    .unwrap();
+                s.state.switch_workspace(idx);
+            })
+        });
+
+        let (_, win_store) = pool.window_store();
+        let queued_blob = vec![0x7Eu8; 256 * 1024];
+        let port = pool.archive_port();
+
+        pool.store.with_deferred_io(|| {
+            app.update(|cx| {
+                shell.update(cx, |s, cx| {
+                    s.state
+                        .store
+                        .append_paragraph(&doc_update, "Queued pending edit", NOW_MS + 500)
+                        .unwrap();
+                    s.sync_editors(cx);
+                })
+            });
+            win_store.delete_doc(&ws_id, &doc_delete);
+            win_store
+                .put_blob(&ws_id, "queued-blob", &queued_blob)
+                .unwrap();
+            let (target_id, snapshot, _) = app.update(|cx| {
+                shell.update(cx, |s, cx| {
+                    s.start_async_local_workspace_delete(cx).unwrap().unwrap()
+                })
+            });
+            assert_eq!(target_id, ws_id);
+            block_on(port.archive_local_workspace(snapshot)).unwrap();
+
+            // Verify source DB was not modified or populated with queued writes during archive.
+            pool.store.runtime_handle().block_on(async {
+                let ro = SqliteDocStorage::open_read_only(source_db.to_string_lossy());
+                assert!(ro.get_blob("queued-blob").await.unwrap().is_none());
+                assert!(ro.get_doc_readonly(&doc_delete).await.unwrap().is_some());
+                assert_eq!(
+                    ro.get_doc_snapshot(&doc_hist)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .timestamp,
+                    hist_ts
+                );
+                ro.close().await;
+            });
+        });
+
+        app.update(|cx| {
+            shell.update(cx, |s, cx| {
+                assert!(s.finish_delete_workspace_by_id(&ws_id, cx));
+            })
+        });
+        pool.save().unwrap();
+
+        let listed = block_on(port.list_archived_workspaces()).unwrap();
+        assert_eq!(listed.len(), 1);
+        let archive_id = listed[0].archive_id.clone();
+        let archived_db = archive_root(&data_dir)
+            .join(&archive_id)
+            .join(ARCHIVE_DB_FILE);
+
+        pool.store.runtime_handle().block_on(async {
+            let arch =
+                SqliteDocStorage::open_backup_immutable(archived_db.to_string_lossy()).unwrap();
+            assert_eq!(
+                arch.get_doc_snapshot(&doc_hist)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .timestamp,
+                hist_ts
+            );
+            assert_eq!(
+                arch.get_doc_clock(&doc_hist)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .timestamp,
+                hist_ts
+            );
+            assert!(arch.get_doc_readonly(&doc_delete).await.unwrap().is_none());
+            assert_eq!(
+                arch.get_blob("committed-blob").await.unwrap().unwrap().data,
+                committed_blob
+            );
+            assert_eq!(
+                arch.get_blob("queued-blob").await.unwrap().unwrap().data,
+                queued_blob
+            );
+            arch.close().await;
+        });
+
+        let restored = block_on(port.restore_archived_workspace(&archive_id)).unwrap();
+        assert!(!restored.docs.contains_key(&doc_delete));
+        assert_eq!(
+            restored.blobs.get("committed-blob").map(|b| b.as_slice()),
+            Some(committed_blob.as_slice())
+        );
+        assert_eq!(
+            restored.blobs.get("queued-blob").map(|b| b.as_slice()),
+            Some(queued_blob.as_slice())
+        );
+
+        let restored_db = workspace_path(&data_dir, &restored.workspace.id).unwrap();
+        pool.store.runtime_handle().block_on(async {
+            let ro = SqliteDocStorage::open_read_only(restored_db.to_string_lossy());
+            assert_eq!(
+                ro.get_doc_snapshot(&doc_hist)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .timestamp,
+                hist_ts
+            );
+            assert_eq!(
+                ro.get_doc_clock(&doc_hist)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .timestamp,
+                hist_ts
+            );
+            assert!(ro.get_doc_readonly(&doc_delete).await.unwrap().is_none());
+            assert_eq!(
+                ro.get_blob("committed-blob").await.unwrap().unwrap().data,
+                committed_blob
+            );
+            assert_eq!(
+                ro.get_blob("queued-blob").await.unwrap().unwrap().data,
+                queued_blob
+            );
+            ro.close().await;
+        });
+
+        app.update(|cx| {
+            shell.update(cx, |s, cx| {
+                s.append_local_workspace(
+                    restored.workspace.clone(),
+                    &restored.docs,
+                    &restored.blobs,
+                    restored.restored_at_ms,
+                    cx,
+                )
+                .unwrap();
+            })
+        });
+        assert_shell_restored_doc(
+            &app,
+            &shell,
+            &restored.workspace.id,
+            &doc_hist,
+            "Hist Doc",
+            "Historical paragraph",
+        );
+        assert_shell_restored_doc(
+            &app,
+            &shell,
+            &restored.workspace.id,
+            &doc_update,
+            "Update Doc",
+            "Queued pending edit",
+        );
+
+        pool.close().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn archive_write_pause_prevents_torn_snapshot_without_blocking_other_workspaces() {
+        let (dir, data_dir, pool, app, shell) = open_pool_shell("write-pause-t0");
+        let (ws_a, ws_b) = app.update(|cx| {
+            shell.read_with(cx, |s, _| {
+                assert!(s.state.store.workspaces.len() >= 2);
+                (
+                    s.state.store.workspaces[0].id.clone(),
+                    s.state.store.workspaces[1].id.clone(),
+                )
+            })
+        });
+        let page_with_text = |id: &str, text: &str| {
+            let mut doc = blocksuite_playground_doc::session::PageDocSession::new(id, 13).unwrap();
+            doc.add_block(
+                "root",
+                blocksuite_playground_doc::schema::BlockSpec::Page {
+                    title: id.to_owned(),
+                },
+                None,
+                None,
+                1,
+            )
+            .unwrap();
+            doc.add_block(
+                "note",
+                blocksuite_playground_doc::schema::BlockSpec::Note { xywh: None },
+                Some("root"),
+                None,
+                2,
+            )
+            .unwrap();
+            doc.add_block(
+                "para",
+                blocksuite_playground_doc::schema::BlockSpec::Paragraph {
+                    paragraph_type: blocksuite_playground_doc::schema::ParagraphType::Text,
+                    text: text.into(),
+                },
+                Some("note"),
+                None,
+                3,
+            )
+            .unwrap();
+            doc.encode_update_v1().unwrap()
+        };
+        let doc_base = create_doc_with_text(&app, &shell, "Base text", Some("Base Doc"));
+        pool.save().unwrap();
+
+        let a_old_bytes = page_with_text("doc-a-t0", "a-old");
+        let a_new_bytes = page_with_text("doc-a-t0", "a-new");
+        let b_new_bytes = page_with_text("doc-b-new", "b-new");
+        let other_bytes = page_with_text("other-ws-doc", "other-ws");
+        let (_, win_store) = pool.window_store();
+
+        let archive_port = DesktopWorkspaceArchive::new(Rc::downgrade(&pool));
+        let (ready_tx, mut ready_rx) = oneshot::channel();
+        let (go_tx, go_rx) = oneshot::channel();
+        archive_port.test_hooks.borrow_mut().pause_before_vacuum = Some((ready_tx, go_rx));
+
+        let archive_fut = pool.store.with_deferred_io(|| {
+            win_store.push_update(&ws_a, "doc-a-t0", a_old_bytes.clone());
+            win_store.put_blob(&ws_a, "blob-a", b"blob-a-old").unwrap();
+            let (_, snapshot, _) = app.update(|cx| {
+                shell.update(cx, |s, cx| {
+                    s.start_async_local_workspace_delete(cx).unwrap().unwrap()
+                })
+            });
+            let mut fut = archive_port.archive_local_workspace(snapshot);
+            let _ = poll_until_signal(&mut fut, &mut ready_rx);
+            fut
+        });
+
+        // `with_deferred_io` has exited (`defer_io == false`), while `pause_guard` holds `ws_a` at T0.
+        assert!(pool.store.is_write_paused(&ws_a));
+        assert!(!pool.store.is_write_paused(&ws_b));
+        win_store.push_update(&ws_a, "doc-a-t0", a_new_bytes.clone());
+        win_store.push_update(&ws_a, "doc-b-new", b_new_bytes.clone());
+        win_store.put_blob(&ws_a, "blob-a", b"blob-a-new").unwrap();
+        pool.store.put_blob(&ws_a, "blob-b", b"blob-b-new").unwrap();
+        assert!(pool.store.delete_blob(&ws_a, "blob-a").is_err());
+
+        // Non-target workspace `ws_b` still drains to disk immediately.
+        win_store.push_update(&ws_b, "other-ws-doc", other_bytes);
+        pool.store.drain();
+
+        let ws_a_db = workspace_path(&data_dir, &ws_a).unwrap();
+        let ws_b_db = workspace_path(&data_dir, &ws_b).unwrap();
+        pool.store.runtime_handle().block_on(async {
+            let ro_b = SqliteDocStorage::open_read_only(ws_b_db.to_string_lossy());
+            assert!(
+                ro_b.get_doc_readonly("other-ws-doc")
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+            ro_b.close().await;
+
+            let ro_a = SqliteDocStorage::open_read_only(ws_a_db.to_string_lossy());
+            assert!(ro_a.get_doc_readonly("doc-a-t0").await.unwrap().is_none());
+            assert!(ro_a.get_doc_readonly("doc-b-new").await.unwrap().is_none());
+            assert!(ro_a.get_blob("blob-a").await.unwrap().is_none());
+            assert!(ro_a.get_blob("blob-b").await.unwrap().is_none());
+            ro_a.close().await;
+        });
+
+        // Finish archiving and confirm ws_a resumes draining queued post-T0 writes.
+        let _ = go_tx.send(());
+        block_on(archive_fut).unwrap();
+        assert!(!pool.store.is_write_paused(&ws_a));
+
+        pool.store.runtime_handle().block_on(async {
+            let ro_a = SqliteDocStorage::open_read_only(ws_a_db.to_string_lossy());
+            assert!(ro_a.get_doc_readonly("doc-b-new").await.unwrap().is_some());
+            assert_eq!(
+                ro_a.get_blob("blob-b").await.unwrap().unwrap().data,
+                b"blob-b-new"
+            );
+            ro_a.close().await;
+        });
+
+        // Verify the archived snapshot matches T0 atomically without `{a=old, b=new}` tearing.
+        let listed = block_on(archive_port.list_archived_workspaces()).unwrap();
+        assert_eq!(listed.len(), 1);
+        let archived_db = archive_root(&data_dir)
+            .join(&listed[0].archive_id)
+            .join(ARCHIVE_DB_FILE);
+        pool.store.runtime_handle().block_on(async {
+            let arch =
+                SqliteDocStorage::open_backup_immutable(archived_db.to_string_lossy()).unwrap();
+            assert!(arch.get_doc_readonly(&doc_base).await.unwrap().is_some());
+            assert_eq!(
+                arch.get_doc_readonly("doc-a-t0")
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .bin,
+                a_old_bytes
+            );
+            assert!(arch.get_doc_readonly("doc-b-new").await.unwrap().is_none());
+            assert_eq!(
+                arch.get_blob("blob-a").await.unwrap().unwrap().data,
+                b"blob-a-old"
+            );
+            assert!(arch.get_blob("blob-b").await.unwrap().is_none());
+            arch.close().await;
+        });
+
+        // Also verify failed archive releases the pause guard so queued writes still flush.
+        let (fail_tx, mut fail_rx) = oneshot::channel();
+        let (fail_go_tx, fail_go_rx) = oneshot::channel();
+        archive_port.test_hooks.borrow_mut().fail_archive_stage = true;
+        archive_port.test_hooks.borrow_mut().pause_before_vacuum = Some((fail_tx, fail_go_rx));
+        let (_, retry_snapshot, _) = app.update(|cx| {
+            shell.update(cx, |s, cx| {
+                s.start_async_local_workspace_delete(cx).unwrap().unwrap()
+            })
+        });
+        let mut fail_fut = archive_port.archive_local_workspace(retry_snapshot);
+        poll_until_signal(&mut fail_fut, &mut fail_rx);
+        assert!(pool.store.is_write_paused(&ws_a));
+        win_store
+            .put_blob(&ws_a, "post-fail-blob", b"after-fail")
+            .unwrap();
+        let _ = fail_go_tx.send(());
+        assert!(block_on(fail_fut).is_err());
+        assert!(!pool.store.is_write_paused(&ws_a));
+        pool.store.runtime_handle().block_on(async {
+            let ro_a = SqliteDocStorage::open_read_only(ws_a_db.to_string_lossy());
+            assert_eq!(
+                ro_a.get_blob("post-fail-blob").await.unwrap().unwrap().data,
+                b"after-fail"
+            );
+            ro_a.close().await;
+        });
+
+        pool.close().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn archive_local_workspace_persists_unsaved_editor_edits_without_explicit_save() {
+        let (dir, _data_dir, pool, app, shell) = open_pool_shell("unsaved-edit-archive");
+        app.update(|cx| {
+            shell.update(cx, |s, cx| {
+                assert!(s.state.store.rename_workspace("Unsaved Edit WS"));
+                s.sync_editors(cx);
+            })
+        });
+        let doc_id =
+            create_doc_with_text(&app, &shell, "Initial saved paragraph", Some("Live Doc"));
+        pool.save().unwrap();
+
+        // Edit the document in the window without calling `pool.save()` before archiving.
+        let (ws_id, snapshot, port) = app.update(|cx| {
+            shell.update(cx, |s, cx| {
+                s.state
+                    .store
+                    .append_paragraph(&doc_id, "Unsaved live edit", NOW_MS + 200)
+                    .unwrap();
+                s.sync_editors(cx);
+                s.start_async_local_workspace_delete(cx).unwrap().unwrap()
+            })
+        });
+        block_on(port.archive_local_workspace(snapshot)).unwrap();
+        app.update(|cx| {
+            shell.update(cx, |s, cx| {
+                assert!(s.finish_delete_workspace_by_id(&ws_id, cx));
+            })
+        });
+
+        let listed = block_on(port.list_archived_workspaces()).unwrap();
+        assert_eq!(listed.len(), 1);
+        let restored = block_on(port.restore_archived_workspace(&listed[0].archive_id)).unwrap();
+        app.update(|cx| {
+            shell.update(cx, |s, cx| {
+                s.append_local_workspace(
+                    restored.workspace.clone(),
+                    &restored.docs,
+                    &restored.blobs,
+                    restored.restored_at_ms,
+                    cx,
+                )
+                .unwrap();
+            })
+        });
+        assert_shell_restored_doc(
+            &app,
+            &shell,
+            &restored.workspace.id,
+            &doc_id,
+            "Live Doc",
+            "Unsaved live edit",
+        );
 
         pool.close().unwrap();
         fs::remove_dir_all(&dir).unwrap();

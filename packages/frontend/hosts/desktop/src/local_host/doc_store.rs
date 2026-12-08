@@ -61,18 +61,10 @@ impl LocalDocStore for SqliteLocalStore {
     }
 
     fn put_blob(&self, workspace_id: &str, blob_id: &str, bytes: &[u8]) -> Result<()> {
-        ensure!(
-            !self.is_deleted(workspace_id),
-            "workspace `{workspace_id}` is deleted"
-        );
-        self.allow(workspace_id)?;
-        let store = self.store(workspace_id)?;
-        self.runtime.block_on(store.storage().set_blob(SetBlob {
-            key: blob_id.to_owned(),
-            data: bytes.to_vec(),
-            mime: BLOB_MIME.to_owned(),
-        }))?;
-        Ok(())
+        if self.is_write_paused(workspace_id) {
+            return self.enqueue_blob(workspace_id, blob_id, bytes);
+        }
+        self.put_blob_direct(workspace_id, blob_id, bytes)
     }
 
     fn list_blob_metadata(&self, workspace_id: &str) -> Result<Vec<(String, u64)>> {
@@ -98,6 +90,10 @@ impl LocalDocStore for SqliteLocalStore {
         ensure!(
             !self.is_deleted(workspace_id),
             "workspace `{workspace_id}` is deleted"
+        );
+        ensure!(
+            !self.is_write_paused(workspace_id),
+            "workspace `{workspace_id}` is being archived"
         );
         ensure!(self.allows(workspace_id), "the workspace is unknown");
         self.drain();
@@ -208,10 +204,75 @@ impl LocalDocStore for SqliteLocalStore {
     }
 }
 
+pub(crate) struct WorkspaceWritePauseGuard {
+    paused: Rc<RefCell<BTreeMap<String, usize>>>,
+    workspace_id: String,
+}
+
+impl Drop for WorkspaceWritePauseGuard {
+    fn drop(&mut self) {
+        let mut paused = self.paused.borrow_mut();
+        if let Some(count) = paused.get_mut(&self.workspace_id) {
+            if *count <= 1 {
+                paused.remove(&self.workspace_id);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+}
+
 impl SqliteLocalStore {
+    pub(crate) fn pause_writes_for_archive(&self, ws: &str) -> WorkspaceWritePauseGuard {
+        let mut paused = self.archive_paused_workspaces.borrow_mut();
+        *paused.entry(ws.to_owned()).or_insert(0) += 1;
+        WorkspaceWritePauseGuard {
+            paused: Rc::clone(&self.archive_paused_workspaces),
+            workspace_id: ws.to_owned(),
+        }
+    }
+
+    pub(crate) fn is_write_paused(&self, ws: &str) -> bool {
+        self.archive_paused_workspaces.borrow().contains_key(ws)
+    }
+
+    pub(super) fn put_blob_direct(
+        &self,
+        workspace_id: &str,
+        blob_id: &str,
+        bytes: &[u8],
+    ) -> Result<()> {
+        ensure!(
+            !self.is_deleted(workspace_id),
+            "workspace `{workspace_id}` is deleted"
+        );
+        self.allow(workspace_id)?;
+        let store = self.store(workspace_id)?;
+        self.runtime.block_on(store.storage().set_blob(SetBlob {
+            key: blob_id.to_owned(),
+            data: bytes.to_vec(),
+            mime: BLOB_MIME.to_owned(),
+        }))?;
+        Ok(())
+    }
+
+    pub(super) fn enqueue_blob(&self, ws: &str, blob: &str, bytes: &[u8]) -> Result<()> {
+        ensure!(!self.is_deleted(ws), "workspace `{ws}` is deleted");
+        self.allow(ws)?;
+        self.queue.borrow_mut().push_back((
+            None,
+            Write::Blob {
+                workspace: ws.to_owned(),
+                blob: blob.to_owned(),
+                data: bytes.to_vec(),
+            },
+        ));
+        Ok(())
+    }
+
     pub(crate) fn snapshot_workspace_for_archive(&self, ws: &str) -> Result<WorkspaceFlush> {
         if self.is_quarantined(ws) || self.is_deleted(ws) {
-            return Ok((None, None, Vec::new()));
+            return Ok((None, Vec::new()));
         }
         let pending: Vec<PendingWrite> = self
             .queue
@@ -242,10 +303,7 @@ impl SqliteLocalStore {
             .then(|| workspace_path(&self.data_dir, ws).ok())
             .flatten()
             .filter(|p| p.is_file());
-        let open = allowed
-            .then(|| self.stores.borrow().get(ws).cloned())
-            .flatten();
-        Ok((src, open, pending))
+        Ok((src, pending))
     }
 }
 

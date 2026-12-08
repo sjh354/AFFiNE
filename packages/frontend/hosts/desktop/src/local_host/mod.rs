@@ -79,11 +79,7 @@ pub(crate) enum PendingWrite {
     Blob { key: String, data: Vec<u8> },
 }
 
-pub(crate) type WorkspaceFlush = (
-    Option<PathBuf>,
-    Option<Arc<SqliteWorkspaceStore>>,
-    Vec<PendingWrite>,
-);
+pub(crate) type WorkspaceFlush = (Option<PathBuf>, Vec<PendingWrite>);
 
 pub(crate) enum Change {
     Doc(String),
@@ -107,6 +103,7 @@ pub struct SqliteLocalStore {
     stores: RefCell<BTreeMap<String, Arc<SqliteWorkspaceStore>>>,
     queue: RefCell<VecDeque<(Option<u64>, Write)>>,
     defer_io: Cell<bool>,
+    archive_paused_workspaces: Rc<RefCell<BTreeMap<String, usize>>>,
     on_change: Option<OnChange>,
     error: RefCell<Option<String>>,
     quarantined: RefCell<BTreeMap<String, String>>,
@@ -136,6 +133,7 @@ impl SqliteLocalStore {
             stores: RefCell::default(),
             queue: RefCell::default(),
             defer_io: Cell::new(false),
+            archive_paused_workspaces: Rc::default(),
             on_change: None,
             error: RefCell::default(),
             quarantined: RefCell::default(),
@@ -519,7 +517,7 @@ impl SqliteLocalStore {
                 workspace,
                 blob,
                 data,
-            } => self.put_blob(workspace, blob, data)?,
+            } => self.put_blob_direct(workspace, blob, data)?,
         }
         Ok(())
     }
@@ -536,21 +534,11 @@ impl SqliteLocalStore {
     }
 
     pub(crate) fn write_blob(&self, ws: &str, blob: &str, bytes: &[u8]) -> Result<()> {
-        if !self.defer_io.get() {
+        if !self.defer_io.get() && !self.is_write_paused(ws) {
             self.drain();
-            return self.put_blob(ws, blob, bytes);
+            return self.put_blob_direct(ws, blob, bytes);
         }
-        ensure!(!self.is_deleted(ws), "workspace `{ws}` is deleted");
-        self.allow(ws)?;
-        self.queue.borrow_mut().push_back((
-            None,
-            Write::Blob {
-                workspace: ws.to_owned(),
-                blob: blob.to_owned(),
-                data: bytes.to_vec(),
-            },
-        ));
-        Ok(())
+        self.enqueue_blob(ws, blob, bytes)
     }
 
     fn for_pending_blobs(&self, ws: &str, mut f: impl FnMut(&str, &[u8])) {
@@ -596,18 +584,21 @@ impl SqliteLocalStore {
             return;
         }
         loop {
-            let result = {
+            let idx = {
                 let queue = self.queue.borrow();
-                let Some((_, write)) = queue.front() else {
+                let Some(idx) = queue
+                    .iter()
+                    .position(|(_, write)| !self.is_write_paused(write.workspace()))
+                else {
                     return;
                 };
-                self.run(write)
+                if let Err(error) = self.run(&queue[idx].1) {
+                    self.report(Err(error));
+                    return;
+                }
+                idx
             };
-            if let Err(error) = result {
-                self.report(Err(error));
-                return;
-            }
-            let committed = self.queue.borrow_mut().pop_front();
+            let committed = self.queue.borrow_mut().remove(idx);
             if let Some((source, write)) = committed
                 && let Some(notify) = &self.on_change
             {

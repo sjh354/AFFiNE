@@ -1,15 +1,15 @@
 //! Local workspace archive, restore, and permanent deletion under `<data_dir>/deleted-workspaces`.
 
 mod disk;
+mod recovery;
+mod restore;
+mod snapshot;
 #[cfg(test)]
 mod tests;
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
     fs,
-    io::Write as _,
-    path::{Path, PathBuf},
     rc::{Rc, Weak},
 };
 
@@ -20,126 +20,23 @@ use affine_desktop::{
         WorkspaceArchiveSnapshot,
     },
 };
-use affine_store::sqlite::SqliteDocStorage;
-use anyhow::{Result, ensure};
+use anyhow::ensure;
 use blocksuite_playground_doc::try_random_client_id;
 #[cfg(test)]
 use futures::channel::oneshot;
+#[cfg(test)]
+use std::path::PathBuf;
 
 use self::disk::{
-    ARCHIVE_DB_FILE, ARCHIVE_META_FILE, ArchiveMeta, TempDirGuard, allocate_archive_id,
-    clean_dir_sidecars, is_regular_file, other_archive_references_original_id,
-    prepare_restore_on_disk, read_archive_summary, read_blobs_and_docs,
-    read_original_id_before_delete, recover_interrupted_restores, remove_sqlite_and_sidecars,
-    run_on_runtime, sync_parent_dir, write_sqlite_snapshot,
+    ARCHIVE_DB_FILE, ARCHIVE_META_FILE, ArchiveLockGuard, ArchiveMeta, DrainOnDrop, TempDirGuard,
+    allocate_archive_id, clean_dir_sidecars, is_regular_file, other_archive_references_original_id,
+    read_original_id_before_delete, run_on_runtime, sync_parent_dir, write_archive_meta_atomic,
 };
 pub use self::disk::{archive_root, resolve_archive_dir, validate_archive_id};
-use crate::{
-    local_host::{BLOB_MIME, PendingWrite},
-    search::local_db,
-    session_pool::WorkspaceSessionPool,
-};
-
-struct WorkspaceArchiveFlush {
-    data_dir: PathBuf,
-    source_db: Option<PathBuf>,
-    open_store: Option<std::sync::Arc<affine_client::SqliteWorkspaceStore>>,
-    pending_writes: Vec<PendingWrite>,
-}
-
-async fn read_archive_blobs_and_docs(
-    flush: &WorkspaceArchiveFlush,
-    need_docs: bool,
-) -> Result<(Vec<(String, String, Vec<u8>)>, Vec<(String, Vec<u8>)>)> {
-    if let Some(store) = &flush.open_store {
-        return read_blobs_and_docs(store.storage(), need_docs).await;
-    }
-    if let Some(src_path) = &flush.source_db {
-        let src = SqliteDocStorage::open_read_only(src_path.to_string_lossy());
-        let res = read_blobs_and_docs(&src, need_docs).await;
-        src.close().await;
-        return res;
-    }
-    Ok((Vec::new(), Vec::new()))
-}
-
-fn merge_pending_blobs(
-    blobs: Vec<(String, String, Vec<u8>)>,
-    pending: &[PendingWrite],
-) -> Vec<(String, String, Vec<u8>)> {
-    let mut merged: BTreeMap<String, (String, Vec<u8>)> = blobs
-        .into_iter()
-        .map(|(k, mime, data)| (k, (mime, data)))
-        .collect();
-    for write in pending {
-        if let PendingWrite::Blob { key, data } = write {
-            merged.insert(key.clone(), (BLOB_MIME.to_owned(), data.clone()));
-        }
-    }
-    merged
-        .into_iter()
-        .map(|(k, (mime, data))| (k, mime, data))
-        .collect()
-}
-
-struct DrainOnDrop(Weak<WorkspaceSessionPool>);
-
-impl Drop for DrainOnDrop {
-    fn drop(&mut self) {
-        if let Some(owner) = self.0.upgrade() {
-            owner.store.drain();
-        }
-    }
-}
-
-struct ArchiveLockGuard {
-    pool: Weak<WorkspaceSessionPool>,
-    lock_key: String,
-}
-
-impl ArchiveLockGuard {
-    fn acquire_archive(pool: &Rc<WorkspaceSessionPool>, archive_id: &str) -> Result<Self> {
-        validate_archive_id(archive_id)?;
-        Self::acquire_key(
-            pool,
-            archive_id.to_owned(),
-            format!("archive operation already in progress for `{archive_id}`"),
-        )
-    }
-
-    fn acquire_workspace(pool: &Rc<WorkspaceSessionPool>, workspace_id: &str) -> Result<Self> {
-        Self::acquire_key(
-            pool,
-            format!("ws:{workspace_id}"),
-            format!("workspace archive already in progress for `{workspace_id}`"),
-        )
-    }
-
-    fn acquire_key(
-        pool: &Rc<WorkspaceSessionPool>,
-        lock_key: String,
-        message: String,
-    ) -> Result<Self> {
-        ensure!(
-            pool.in_flight_archives
-                .borrow_mut()
-                .insert(lock_key.clone()),
-            "{message}"
-        );
-        Ok(Self {
-            pool: Rc::downgrade(pool),
-            lock_key,
-        })
-    }
-}
-
-impl Drop for ArchiveLockGuard {
-    fn drop(&mut self) {
-        if let Some(pool) = self.pool.upgrade() {
-            pool.in_flight_archives.borrow_mut().remove(&self.lock_key);
-        }
-    }
-}
+use self::recovery::{cleanup_tombstoned_original_db, ensure_startup_recovered};
+use self::restore::prepare_restore_on_disk;
+use self::snapshot::{finalize_archive_database, read_archive_summary, vacuum_source_into_staging};
+use crate::session_pool::WorkspaceSessionPool;
 
 /// Host [`WorkspaceArchivePort`] backed by `<data_dir>/deleted-workspaces` and [`WorkspaceSessionPool`].
 pub(crate) struct DesktopWorkspaceArchive {
@@ -154,48 +51,9 @@ pub(crate) struct DesktopWorkspaceArchive {
 struct RestoreTestHooks {
     pause_after_prepare: Option<(oneshot::Sender<PathBuf>, oneshot::Receiver<()>)>,
     pause_list_before_scan: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    pause_before_vacuum: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
     fail_staged_cleanup: bool,
     fail_archive_stage: bool,
-}
-
-async fn ensure_startup_recovered(
-    recovery: &tokio::sync::OnceCell<()>,
-    root: &Path,
-    data_dir: &Path,
-    known: &BTreeSet<String>,
-) -> Result<()> {
-    recovery
-        .get_or_try_init(|| async { recover_interrupted_restores(root, data_dir, known) })
-        .await?;
-    Ok(())
-}
-
-async fn cleanup_tombstoned_original_db(
-    pool: &Weak<WorkspaceSessionPool>,
-    runtime: tokio::runtime::Handle,
-    orig_id: Option<String>,
-    other_refs: bool,
-) -> Result<()> {
-    let cleanup_db = if let Some(owner) = pool.upgrade()
-        && let Some(orig_id) = orig_id
-        && !other_refs
-        && owner.store.is_deleted(&orig_id)
-        && !owner.store.allows(&orig_id)
-    {
-        local_db(owner.store.data_dir(), &orig_id).inspect(|orig_db| {
-            owner.search.discard(orig_db);
-        })
-    } else {
-        None
-    };
-    if let Some(orig_db) = cleanup_db {
-        run_on_runtime(runtime, async move {
-            remove_sqlite_and_sidecars(&orig_db);
-            Ok(())
-        })
-        .await?;
-    }
-    Ok(())
 }
 
 impl DesktopWorkspaceArchive {
@@ -447,7 +305,10 @@ impl WorkspaceArchivePort for DesktopWorkspaceArchive {
         let pool = self.pool.clone();
         let ws_id = snapshot.workspace_id.clone();
         #[cfg(test)]
-        let fail_stage = self.test_hooks.borrow().fail_archive_stage;
+        let (fail_stage, pause_before_vacuum) = {
+            let mut hooks = self.test_hooks.borrow_mut();
+            (hooks.fail_archive_stage, hooks.pause_before_vacuum.take())
+        };
         let lock = self
             .pool
             .upgrade()
@@ -461,6 +322,7 @@ impl WorkspaceArchivePort for DesktopWorkspaceArchive {
             let Some(owner) = pool.upgrade() else {
                 anyhow::bail!("desktop session pool closed");
             };
+            let pause_guard = owner.store.pause_writes_for_archive(&ws_id);
             let archived_at_ms = (owner.clock)();
             let data_dir = owner.store.data_dir().to_path_buf();
             let known = owner.store.known_workspaces();
@@ -470,63 +332,70 @@ impl WorkspaceArchivePort for DesktopWorkspaceArchive {
                     workspaces.save();
                 }
             });
-            let (source_db, open_store, pending_writes) =
-                owner.store.snapshot_workspace_for_archive(&ws_id)?;
-            let flush = WorkspaceArchiveFlush {
-                data_dir,
-                source_db,
-                open_store,
-                pending_writes,
-            };
+            let (source_db, pending_writes) = owner.store.snapshot_workspace_for_archive(&ws_id)?;
             let runtime = owner.store.runtime_handle();
             drop(owner);
 
-            run_on_runtime(runtime, async move {
-                let root = archive_root(&flush.data_dir);
-                ensure_startup_recovered(&startup_recovery, &root, &flush.data_dir, &known).await?;
+            let has_source_db = source_db.is_some();
+            let root = archive_root(&data_dir);
+            let space_id_for_stage = snapshot.workspace_id.clone();
+            let (final_dir, guard) = run_on_runtime(runtime.clone(), async move {
+                ensure_startup_recovered(&startup_recovery, &root, &data_dir, &known).await?;
                 fs::create_dir_all(&root)?;
-                let archive_id = allocate_archive_id(&root, &snapshot.workspace_id, archived_at_ms);
+                let archive_id = allocate_archive_id(&root, &space_id_for_stage, archived_at_ms);
                 let final_dir = resolve_archive_dir(&root, &archive_id)?;
                 let staging_dir = root.join(format!(".staging-{:x}", try_random_client_id()?));
                 fs::create_dir_all(&staging_dir)?;
-                let mut guard = TempDirGuard(Some(staging_dir.clone()));
+                let guard = TempDirGuard(Some(staging_dir.clone()));
 
+                #[cfg(test)]
+                if let Some((tx, rx)) = pause_before_vacuum {
+                    let _ = tx.send(());
+                    let _ = rx.await;
+                }
+                if let Some(src_path) = source_db {
+                    vacuum_source_into_staging(&src_path, &staging_dir.join(ARCHIVE_DB_FILE))
+                        .await?;
+                }
+                Ok((final_dir, guard))
+            })
+            .await?;
+
+            // Release the per-workspace write pause as soon as the read-only VACUUM INTO copy finishes.
+            drop(pause_guard);
+
+            let space_id = snapshot.workspace_id;
+            let name = snapshot.name;
+            let docs = snapshot.docs;
+            run_on_runtime(runtime, async move {
+                let staging_dir = guard
+                    .0
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("missing staging directory"))?
+                    .clone();
                 let staging_db = staging_dir.join(ARCHIVE_DB_FILE);
-                let space_id = snapshot.workspace_id.clone();
-                let (committed_blobs, fetched_docs) =
-                    read_archive_blobs_and_docs(&flush, snapshot.docs.is_empty()).await?;
-                let blobs = merge_pending_blobs(committed_blobs, &flush.pending_writes);
-                let docs = if snapshot.docs.is_empty() {
-                    fetched_docs
-                } else {
-                    snapshot.docs
-                };
-                let doc_count = write_sqlite_snapshot(
+                let doc_count = finalize_archive_database(
                     &staging_db,
                     &space_id,
+                    has_source_db,
                     docs,
-                    flush.pending_writes,
-                    blobs,
+                    pending_writes,
                     archived_at_ms,
                 )
                 .await?;
-
                 let meta = ArchiveMeta {
-                    original_workspace_id: snapshot.workspace_id,
-                    name: snapshot.name,
+                    original_workspace_id: space_id,
+                    name,
                     archived_at_ms,
                     doc_count,
                 };
-                let mut meta_file = fs::File::create(staging_dir.join(ARCHIVE_META_FILE))?;
-                meta_file.write_all(&serde_json::to_vec_pretty(&meta)?)?;
-                meta_file.sync_all()?;
-                drop(meta_file);
+                write_archive_meta_atomic(&staging_dir.join(ARCHIVE_META_FILE), &meta)?;
                 #[cfg(test)]
                 anyhow::ensure!(!fail_stage, "injected archive staging failure");
 
                 fs::rename(&staging_dir, &final_dir)?;
                 sync_parent_dir(&final_dir);
-                guard.0 = None;
+                guard.disarm();
                 Ok(())
             })
             .await?;
