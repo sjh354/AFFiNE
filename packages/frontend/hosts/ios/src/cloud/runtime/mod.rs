@@ -678,8 +678,8 @@ impl Worker {
                 None
             }
             SignInAction::RequestMagicLink => {
-                let nonce = uuid::Uuid::new_v4().as_hyphenated().to_string();
-                flow.request_magic_link(port, Some(nonce), now_ms).await?;
+                flow.request_magic_link_for_host(port, affine_client::HostKind::Native, now_ms)
+                    .await?;
                 None
             }
             SignInAction::Cancel => {

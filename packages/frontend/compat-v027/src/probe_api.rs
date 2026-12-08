@@ -1,6 +1,6 @@
 use affine_client::remote::{
-    RemoteError, RemoteFuture, RemoteResult, ServerCapabilities, ServerDeployment, ServerProbe,
-    ServerProbePort, ensure_supported_server_version,
+    OAuthProvider, RemoteError, RemoteFuture, RemoteResult, ServerCapabilities, ServerDeployment,
+    ServerProbe, ServerProbePort, ensure_supported_server_version,
 };
 use affine_store::CanonicalOrigin;
 use serde::Deserialize;
@@ -94,6 +94,43 @@ pub(crate) fn decode_server_capabilities<'a>(
     })
 }
 
+/// Decode `ServerConfigType.{features, oauthProviders}` into typed OAuth providers.
+///
+/// - Without `"OAuth"` in `features`, returns `Some(vec![])` (explicitly disabled).
+/// - With `"OAuth"` and an `oauthProviders` array, returns `Some(providers)` deduplicated with
+///   unknown entries ignored.
+/// - With `"OAuth"` and no `oauthProviders` array, returns `None` (unknown).
+pub(crate) fn decode_oauth_providers<'a>(
+    features: impl IntoIterator<Item = &'a str>,
+    providers: Option<&Value>,
+) -> Option<Vec<OAuthProvider>> {
+    if !features
+        .into_iter()
+        .any(|feature| feature.eq_ignore_ascii_case("oauth"))
+    {
+        return Some(Vec::new());
+    }
+    let arr = providers.and_then(Value::as_array)?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let parsed = item
+            .as_str()
+            .and_then(|raw| match raw.trim().to_ascii_lowercase().as_str() {
+                "google" => Some(OAuthProvider::Google),
+                "github" => Some(OAuthProvider::GitHub),
+                "apple" => Some(OAuthProvider::Apple),
+                "oidc" => Some(OAuthProvider::Oidc),
+                _ => None,
+            });
+        if let Some(provider) = parsed
+            && !out.contains(&provider)
+        {
+            out.push(provider);
+        }
+    }
+    Some(out)
+}
+
 impl<T: RawHttpTransport> ServerProbePort for CompatV027Adapter<T> {
     fn probe<'a>(&'a mut self, origin: &'a CanonicalOrigin) -> RemoteFuture<'a, ServerProbe> {
         Box::pin(async move {
@@ -116,23 +153,26 @@ impl<T: RawHttpTransport> ServerProbePort for CompatV027Adapter<T> {
             let capabilities = config["type"]
                 .as_str()
                 .and_then(|kind| decode_server_capabilities(kind, features.iter().copied()).ok());
-            let providers = if features.contains(&"OAuth") {
+            let oauth_providers = if features.contains(&"OAuth") {
                 let oauth = self
                     .server_config(origin, "oauthProviders", OAUTH_PROVIDERS)
                     .await?;
-                match oauth.get("oauthProviders") {
-                    Some(providers @ Value::Array(_)) => providers.clone(),
-                    _ => return Err(protocol("Server config has no OAuth providers")),
+                let raw = oauth.get("oauthProviders");
+                let decoded = decode_oauth_providers(features.iter().copied(), raw);
+                if let Some(providers @ Value::Array(_)) = raw {
+                    config["oauthProviders"] = providers.clone();
                 }
+                decoded
             } else {
-                Value::Array(Vec::new())
+                config["oauthProviders"] = Value::Array(Vec::new());
+                Some(Vec::new())
             };
-            config["oauthProviders"] = providers;
             Ok(ServerProbe {
                 name,
                 version,
                 captcha_required,
                 capabilities,
+                oauth_providers,
                 config: Some(config),
             })
         })
@@ -238,6 +278,7 @@ mod tests {
                     deployment: ServerDeployment::Selfhosted,
                     has_payment: false,
                 }),
+                oauth_providers: Some(vec![OAuthProvider::Google, OAuthProvider::Apple]),
                 config: Some(expected),
             })
         );
@@ -257,6 +298,7 @@ mod tests {
                 has_payment: true,
             })
         );
+        assert_eq!(probed.oauth_providers, Some(Vec::new()));
         assert_eq!(probed.config.unwrap()["oauthProviders"], json!([]));
         assert_eq!(operations, ["serverConfig"]);
 
@@ -349,6 +391,45 @@ mod tests {
             decode_server_capabilities("UnknownKind", ["Payment"]),
             Err(RemoteError::Protocol(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn decode_oauth_providers_and_probe_cover_all_four_oauth_states() {
+        let cases = [
+            (
+                ["OAuth"].as_slice(),
+                Some(json!(["GitHub", "OIDC", "Unknown", "github"])),
+                Some(vec![OAuthProvider::GitHub, OAuthProvider::Oidc]),
+            ),
+            (["OAuth"].as_slice(), Some(json!([])), Some(Vec::new())),
+            (
+                ["Captcha", "Payment"].as_slice(),
+                Some(json!(["Google"])),
+                Some(Vec::new()),
+            ),
+            (["OAuth"].as_slice(), None, None),
+            (["OAuth"].as_slice(), Some(Value::Null), None),
+        ];
+        for (features, raw, expected) in cases {
+            assert_eq!(
+                decode_oauth_providers(features.iter().copied(), raw.as_ref()),
+                expected,
+                "{features:?} {raw:?}"
+            );
+        }
+
+        // Probe with `"OAuth"` feature whose `oauthProviders` field is null/missing yields `None`.
+        let (result, operations) = probe(vec![
+            reply(
+                200,
+                json!({ "data": { "serverConfig": config("0.27.5", &["OAuth"]) } }),
+            ),
+            reply(200, json!({ "data": { "serverConfig": {} } })),
+        ])
+        .await;
+        let probed = result.expect("missing oauthProviders list stays unknown");
+        assert_eq!(probed.oauth_providers, None);
+        assert_eq!(operations, ["serverConfig", "oauthProviders"]);
     }
 
     #[tokio::test]

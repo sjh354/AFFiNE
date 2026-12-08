@@ -175,12 +175,11 @@ pub(super) fn render_oauth_section(
 
 #[cfg(test)]
 mod tests {
-    use affine_client::ServerEntry;
-    use serde_json::json;
+    use affine_client::{OAuthProvider, ServerEntry};
 
     use super::*;
 
-    fn entry_with_config(config: Option<serde_json::Value>) -> ServerEntry {
+    fn entry_with_providers(oauth_providers: Option<Vec<OAuthProvider>>) -> ServerEntry {
         ServerEntry {
             id: "s1".to_string(),
             base_url: "https://cloud.example.com".to_string(),
@@ -188,27 +187,23 @@ mod tests {
             built_in: false,
             capabilities: None,
             captcha_required: None,
-            config,
+            oauth_providers,
+            config: None,
         }
     }
 
     #[test]
     fn resolves_dynamic_oauth_providers_from_server_config() {
-        let custom = entry_with_config(Some(json!({
-            "oauthProviders": ["GitHub", "OIDC", "Unknown", "github"]
-        })));
+        let custom = entry_with_providers(Some(vec![OAuthProvider::GitHub, OAuthProvider::Oidc]));
         assert_eq!(
             resolve_oauth_providers(Some(&custom)),
             vec![MobileOAuthProvider::GitHub, MobileOAuthProvider::Oidc]
         );
 
-        let empty = entry_with_config(Some(json!({ "oauthProviders": [] })));
+        let empty = entry_with_providers(Some(Vec::new()));
         assert!(resolve_oauth_providers(Some(&empty)).is_empty());
 
-        let no_oauth_feature = entry_with_config(Some(json!({ "features": ["Captcha"] })));
-        assert!(resolve_oauth_providers(Some(&no_oauth_feature)).is_empty());
-
-        let unprobed = entry_with_config(None);
+        let unprobed = entry_with_providers(None);
         assert_eq!(
             resolve_oauth_providers(Some(&unprobed)),
             MobileOAuthProvider::ALL.to_vec()

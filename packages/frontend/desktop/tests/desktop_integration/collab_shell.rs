@@ -373,6 +373,7 @@ impl ServerProbePort for MockCloud {
                 version: "0.27.5".into(),
                 captcha_required: false,
                 capabilities: None,
+                oauth_providers: None,
                 config: None,
             })
         })

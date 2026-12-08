@@ -364,6 +364,7 @@ fn native_auth_server_version_gate_covers_cached_unknown_and_unavailable() {
                     version: "0.27.4".to_owned(),
                     captcha_required: false,
                     capabilities: None,
+                    oauth_providers: None,
                     config: None,
                 }),
                 ProbeOutcome::SupportedProbe | ProbeOutcome::CachedUnsupported => Ok(ServerProbe {
@@ -371,6 +372,7 @@ fn native_auth_server_version_gate_covers_cached_unknown_and_unavailable() {
                     version: "0.28.0".to_owned(),
                     captcha_required: false,
                     capabilities: None,
+                    oauth_providers: None,
                     config: None,
                 }),
                 ProbeOutcome::UnavailableProbe => Err(RemoteError::TransientNetwork),
@@ -479,6 +481,7 @@ fn native_auth_server_version_gate_covers_cached_unknown_and_unavailable() {
             version: "0.28.0".to_owned(),
             captcha_required: false,
             capabilities: None,
+            oauth_providers: None,
             config: None,
         }),
     );
@@ -497,10 +500,17 @@ fn native_auth_server_version_gate_covers_cached_unknown_and_unavailable() {
     switch_state
         .cloud
         .registry
-        .add_self_hosted_server(
+        .add_probed_self_hosted_server(
             "self-switch-b",
             "https://switch-b.example.com",
-            Some(json!({ "version": "0.28.0", "oauthProviders": ["Google"] })),
+            &ServerProbe {
+                name: "Switch B".to_owned(),
+                version: "0.28.0".to_owned(),
+                captcha_required: false,
+                capabilities: None,
+                oauth_providers: Some(vec![affine_client::OAuthProvider::Google]),
+                config: None,
+            },
         )
         .expect("add server b");
     switch_state.cloud.select_server("self-switch-a");
@@ -536,6 +546,7 @@ fn native_auth_server_version_gate_covers_cached_unknown_and_unavailable() {
             version: "0.28.0".to_owned(),
             captcha_required: false,
             capabilities: None,
+            oauth_providers: None,
             config: None,
         }),
     );
@@ -558,10 +569,17 @@ fn native_sign_in_busy_aligns_ui_interactivity_and_a11y_disabled_state() {
     state
         .cloud
         .registry
-        .add_self_hosted_server(
+        .add_probed_self_hosted_server(
             "self-busy",
             "https://busy.example.com",
-            Some(json!({ "version": "0.28.0", "oauthProviders": ["Google"] })),
+            &ServerProbe {
+                name: "Busy".to_owned(),
+                version: "0.28.0".to_owned(),
+                captcha_required: false,
+                capabilities: None,
+                oauth_providers: Some(vec![affine_client::OAuthProvider::Google]),
+                config: None,
+            },
         )
         .expect("add server");
     state.cloud.select_server("self-busy");
@@ -694,10 +712,20 @@ fn native_oauth_cancel_completion_is_scoped_to_attempt_origin_and_sheet_gen() {
     state
         .cloud
         .registry
-        .add_self_hosted_server(
+        .add_probed_self_hosted_server(
             "self-oauth",
             "https://oauth.example.com",
-            Some(json!({ "version": "0.28.0", "oauthProviders": ["Google", "Apple"] })),
+            &ServerProbe {
+                name: "OAuth".to_owned(),
+                version: "0.28.0".to_owned(),
+                captcha_required: false,
+                capabilities: None,
+                oauth_providers: Some(vec![
+                    affine_client::OAuthProvider::Google,
+                    affine_client::OAuthProvider::Apple,
+                ]),
+                config: None,
+            },
         )
         .expect("add server");
     state.cloud.select_server("self-oauth");
@@ -896,6 +924,7 @@ impl ServerProbePort for OriginRoutingProbeHost {
                     deployment: ServerDeployment::Selfhosted,
                     has_payment: false,
                 }),
+                oauth_providers: None,
                 config: self.captcha_config.clone(),
             })));
         }
@@ -904,6 +933,7 @@ impl ServerProbePort for OriginRoutingProbeHost {
             version: "0.27.4".to_owned(),
             captcha_required: false,
             capabilities: None,
+            oauth_providers: None,
             config: None,
         })))
     }
@@ -978,6 +1008,7 @@ fn native_probe_checkout_contention_fails_closed_and_propagates_captcha() {
             version: "0.28.0".to_owned(),
             captcha_required: false,
             capabilities: None,
+            oauth_providers: None,
             config: None,
         }),
     );
@@ -1159,6 +1190,7 @@ impl ServerProbePort for FallbackSessionProbeHost {
                 deployment: ServerDeployment::Selfhosted,
                 has_payment: false,
             }),
+            oauth_providers: None,
             config: Some(json!({ "name": "Captcha Fallback" })),
         })))
     }

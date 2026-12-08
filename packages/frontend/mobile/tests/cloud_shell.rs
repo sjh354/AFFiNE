@@ -205,6 +205,7 @@ impl ServerProbePort for MockProbePort {
             version: "0.27.5".to_string(),
             captcha_required: false,
             capabilities: None,
+            oauth_providers: None,
             config: Some(serde_json::json!({ "serverName": "Self-Hosted" })),
         })))
     }
@@ -355,6 +356,7 @@ fn set_platform_and_channel_and_ensure_sign_in_flow_preserve_typed_probe_fields(
             version: "0.28.0".into(),
             captcha_required: true,
             capabilities: Some(official_caps),
+            oauth_providers: None,
             config: Some(serde_json::json!({ "name": "AFFiNE Cloud" })),
         },
     ));
@@ -373,6 +375,7 @@ fn set_platform_and_channel_and_ensure_sign_in_flow_preserve_typed_probe_fields(
                 version: "0.28.0".into(),
                 captcha_required: true,
                 capabilities: Some(self_caps),
+                oauth_providers: None,
                 config: Some(serde_json::json!({ "name": "Team" })),
             },
         )
@@ -435,6 +438,89 @@ fn set_platform_and_channel_and_ensure_sign_in_flow_preserve_typed_probe_fields(
         .cloud
         .set_platform_and_channel(PlatformKind::Web, MobileReleaseChannel::Canary);
     assert!(state.cloud.registry.get("team").is_none());
+}
+
+#[test]
+fn oauth_providers_and_post_probe_sign_in_flow_refresh_follow_typed_entry_state() {
+    use affine_client::OAuthProvider;
+    use affine_mobile::state::{CloudShellState, MobileOAuthProvider};
+
+    let entry = |oauth_providers: Option<Vec<OAuthProvider>>| affine_client::ServerEntry {
+        id: "team".into(),
+        base_url: "https://team.example.com".into(),
+        is_self_hosted: true,
+        built_in: false,
+        capabilities: None,
+        captcha_required: None,
+        oauth_providers,
+        config: None,
+    };
+    assert_eq!(
+        CloudShellState::oauth_providers_for_entry(Some(&entry(Some(vec![
+            OAuthProvider::GitHub,
+            OAuthProvider::Oidc,
+        ])))),
+        vec![MobileOAuthProvider::GitHub, MobileOAuthProvider::Oidc]
+    );
+    assert!(CloudShellState::oauth_providers_for_entry(Some(&entry(Some(Vec::new())))).is_empty());
+    assert_eq!(
+        CloudShellState::oauth_providers_for_entry(Some(&entry(None))),
+        MobileOAuthProvider::ALL.to_vec()
+    );
+    assert_eq!(
+        CloudShellState::oauth_providers_for_entry(None),
+        MobileOAuthProvider::ALL.to_vec()
+    );
+
+    // Legacy cached ServerEntry JSON without `oauthProviders` deserializes to `None` and falls
+    // back to all providers until the next probe populates typed `oauth_providers`.
+    let legacy_json = serde_json::json!({
+        "id": "legacy",
+        "baseUrl": "https://legacy.example.com",
+        "isSelfHosted": true,
+        "builtIn": false,
+        "config": { "version": "0.27.5" }
+    })
+    .to_string();
+    let legacy: affine_client::ServerEntry = serde_json::from_str(&legacy_json).unwrap();
+    assert_eq!(legacy.oauth_providers(), None);
+    assert_eq!(
+        CloudShellState::oauth_providers_for_entry(Some(&legacy)),
+        MobileOAuthProvider::ALL.to_vec()
+    );
+
+    // Pre-probe idle SignInFlow with captcha=false refreshes after record_probe sets captcha=true.
+    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+    state.open_sign_in_sheet(None, None, None, 0.0);
+    assert!(state.cloud.sign_in_flow.is_some());
+    assert!(state.cloud.registry.record_probe(
+        DEFAULT_CLOUD_SERVER_ID,
+        &ServerProbe {
+            name: "AFFiNE Cloud".into(),
+            version: "0.28.0".into(),
+            captcha_required: true,
+            capabilities: Some(ServerCapabilities {
+                deployment: ServerDeployment::Cloud,
+                has_payment: true,
+            }),
+            oauth_providers: Some(vec![OAuthProvider::Google]),
+            config: Some(serde_json::json!({ "name": "AFFiNE Cloud" })),
+        },
+    ));
+    assert_eq!(
+        state.cloud.resolve_oauth_providers(),
+        vec![MobileOAuthProvider::Google]
+    );
+    state.cloud.email_field.set("lin@example.com");
+    let mut code_port = MockSessionPort {
+        methods: vec![LoginMethod::VerificationCode],
+        ..Default::default()
+    };
+    block_on(state.submit_sign_in_email_with_port(&mut code_port, 1_000)).unwrap();
+    assert!(matches!(
+        state.cloud.sign_in_step(),
+        Some(SignInStep::SolvingCaptcha { .. })
+    ));
 }
 
 #[test]
@@ -1104,6 +1190,7 @@ impl ServerProbePort for PendingProbeProxy {
                 version: "0.27.5".into(),
                 captcha_required: false,
                 capabilities: None,
+                oauth_providers: None,
                 config: Some(serde_json::json!({ "version": "0.27.5" })),
             })
         });
@@ -2098,6 +2185,7 @@ fn add_server_and_sign_in_enforce_version_0275_and_preserve_registry_and_platfor
         version: "0.27.4".into(),
         captcha_required: false,
         capabilities: None,
+        oauth_providers: None,
         config: None,
     }));
     platform.run_until_parked();
@@ -2141,6 +2229,7 @@ fn add_server_and_sign_in_enforce_version_0275_and_preserve_registry_and_platfor
         version: "0.27.4".into(),
         captcha_required: false,
         capabilities: None,
+        oauth_providers: None,
         config: None,
     }));
     click_el("mobile.sheet.sign_in.continue_btn");
@@ -4604,6 +4693,7 @@ fn oauth_probe_captcha_required_applies_to_subsequent_email_sign_in() {
             version: "0.28.0".into(),
             captcha_required: true,
             capabilities: None,
+            oauth_providers: None,
             config: Some(serde_json::json!({ "version": "0.28.0" })),
         }));
         platform.run_until_parked();

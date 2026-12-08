@@ -12,7 +12,7 @@ use affine_store::CanonicalOrigin;
 
 use super::AuthError;
 use crate::{
-    ClientError, ClientResult,
+    ClientError, ClientResult, HostKind,
     remote::{
         CaptchaProof, LoginExchange, LoginMethod, RemoteError, ServerProbe, SessionGrant,
         SessionPort, ensure_supported_server_version,
@@ -172,6 +172,23 @@ impl SignInFlow {
         now_ms: i64,
     ) -> Result<(), AuthError> {
         let email = self.email_for_resend(now_ms)?;
+        let gate = CaptchaGate::MagicLink { client_nonce };
+        self.send_or_gate(port, email, gate, None, now_ms).await
+    }
+
+    /// Send a magic link for `host_kind`. Native hosts generate a UUIDv4 `client_nonce`
+    /// that is preserved across a captcha gate, while Web hosts send no nonce.
+    pub async fn request_magic_link_for_host(
+        &mut self,
+        port: &mut dyn SessionPort,
+        host_kind: HostKind,
+        now_ms: i64,
+    ) -> Result<(), AuthError> {
+        let email = self.email_for_resend(now_ms)?;
+        let client_nonce = match host_kind {
+            HostKind::Native => Some(crate::random_uuid_v4().map_err(AuthError::Random)?),
+            HostKind::Web => None,
+        };
         let gate = CaptchaGate::MagicLink { client_nonce };
         self.send_or_gate(port, email, gate, None, now_ms).await
     }
@@ -394,6 +411,7 @@ mod tests {
             version: version.into(),
             captcha_required,
             capabilities: None,
+            oauth_providers: None,
             config: None,
         }
     }
@@ -414,6 +432,7 @@ mod tests {
                 built_in: false,
                 capabilities: None,
                 captcha_required,
+                oauth_providers: None,
                 config,
             };
         let unsupported =
@@ -496,6 +515,7 @@ mod tests {
                         deployment: crate::remote::ServerDeployment::Selfhosted,
                         has_payment: false,
                     }),
+                    oauth_providers: None,
                     config: None,
                 });
                 Box::pin(async move { reply })
@@ -591,6 +611,7 @@ mod tests {
                             deployment: crate::remote::ServerDeployment::Selfhosted,
                             has_payment: false,
                         }),
+                        oauth_providers: None,
                         config: None,
                     })
                 })
@@ -779,5 +800,172 @@ mod tests {
             block_on(flow.submit_password(&mut port, "x".into())).map(|_| ()),
             Err(AuthError::InvalidStep)
         );
+    }
+
+    #[test]
+    fn request_magic_link_for_host_generates_native_uuid_v4_nonce_and_preserves_across_captcha() {
+        #[derive(Default)]
+        struct NonceRecordingPort {
+            sent_nonces: Vec<Option<String>>,
+            exchanged_nonces: Vec<Option<String>>,
+        }
+
+        impl SessionPort for NonceRecordingPort {
+            fn preflight<'a>(
+                &'a mut self,
+                _origin: &'a CanonicalOrigin,
+                _login: &'a str,
+                _captcha: Option<CaptchaProof>,
+            ) -> crate::remote::RemoteFuture<'a, crate::remote::LoginPreflight> {
+                Box::pin(async {
+                    Ok(crate::remote::LoginPreflight {
+                        attempt_id: "preflight".into(),
+                        methods: vec![LoginMethod::Password, LoginMethod::MagicLink],
+                    })
+                })
+            }
+
+            fn send_verification_code<'a>(
+                &'a mut self,
+                _origin: &'a CanonicalOrigin,
+                _login: &'a str,
+                _captcha: Option<CaptchaProof>,
+            ) -> crate::remote::RemoteFuture<'a, String> {
+                Box::pin(async { Ok("code-1".into()) })
+            }
+
+            fn send_magic_link<'a>(
+                &'a mut self,
+                _origin: &'a CanonicalOrigin,
+                _login: &'a str,
+                client_nonce: Option<&'a str>,
+                _captcha: Option<CaptchaProof>,
+            ) -> crate::remote::RemoteFuture<'a, ()> {
+                self.sent_nonces.push(client_nonce.map(str::to_owned));
+                Box::pin(async { Ok(()) })
+            }
+
+            fn start_oauth<'a>(
+                &'a mut self,
+                _origin: &'a CanonicalOrigin,
+                _provider: &'a str,
+                _redirect_uri: &'a str,
+            ) -> crate::remote::RemoteFuture<'a, crate::remote::OAuthStart> {
+                Box::pin(async { Err(RemoteError::TransientNetwork) })
+            }
+
+            fn exchange<'a>(
+                &'a mut self,
+                origin: &'a CanonicalOrigin,
+                exchange: LoginExchange,
+            ) -> crate::remote::RemoteFuture<'a, SessionGrant> {
+                if let LoginExchange::MagicLink { client_nonce, .. } = exchange {
+                    self.exchanged_nonces.push(client_nonce);
+                }
+                let origin = origin.clone();
+                Box::pin(async move {
+                    Ok(SessionGrant {
+                        scope: affine_store::AccountScope {
+                            origin,
+                            user_id: "lin".into(),
+                        },
+                        session: crate::remote::SessionInfo {
+                            id: "session-1".into(),
+                            device_name: None,
+                            expires_at_ms: None,
+                        },
+                        credentials: crate::remote::SessionCredentials::Cookie,
+                    })
+                })
+            }
+
+            fn refresh<'a>(
+                &'a mut self,
+                _scope: &'a affine_store::AccountScope,
+                _attempt: crate::remote::RefreshAttempt,
+            ) -> crate::remote::RemoteFuture<'a, SessionGrant> {
+                Box::pin(async { Err(RemoteError::TransientNetwork) })
+            }
+
+            fn sign_out<'a>(
+                &'a mut self,
+                _scope: &'a affine_store::AccountScope,
+                _session_id: &'a str,
+            ) -> crate::remote::RemoteFuture<'a, ()> {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn sessions<'a>(
+                &'a mut self,
+                _scope: &'a affine_store::AccountScope,
+            ) -> crate::remote::RemoteFuture<'a, Vec<crate::remote::SessionInfo>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+        }
+
+        fn is_lowercase_uuid_v4(value: &str) -> bool {
+            let bytes = value.as_bytes();
+            bytes.len() == 36
+                && bytes[8] == b'-'
+                && bytes[13] == b'-'
+                && bytes[18] == b'-'
+                && bytes[23] == b'-'
+                && bytes[14] == b'4'
+                && matches!(bytes[19], b'8' | b'9' | b'a' | b'b')
+                && bytes.iter().enumerate().all(|(idx, b)| {
+                    matches!(idx, 8 | 13 | 18 | 23) || matches!(b, b'0'..=b'9' | b'a'..=b'f')
+                })
+        }
+
+        for (host_kind, captcha_required) in [
+            (HostKind::Native, false),
+            (HostKind::Native, true),
+            (HostKind::Web, false),
+            (HostKind::Web, true),
+        ] {
+            let mut port = NonceRecordingPort::default();
+            let mut flow = flow(captcha_required);
+            block_on(flow.submit_email(&mut port, "lin@example.com", 0)).unwrap();
+            block_on(flow.request_magic_link_for_host(&mut port, host_kind, 10)).unwrap();
+            let expected_nonce = if captcha_required {
+                let SignInStep::SolvingCaptcha {
+                    gate: CaptchaGate::MagicLink { client_nonce },
+                    ..
+                } = flow.step().clone()
+                else {
+                    panic!("expected captcha gate for {host_kind:?}");
+                };
+                assert!(port.sent_nonces.is_empty());
+                block_on(flow.provide_captcha(
+                    &mut port,
+                    CaptchaProof::Turnstile {
+                        token: "turnstile-ok".into(),
+                    },
+                    20,
+                ))
+                .unwrap();
+                client_nonce
+            } else {
+                let SignInStep::WaitingMagicLink { client_nonce, .. } = flow.step().clone() else {
+                    panic!("expected waiting magic link for {host_kind:?}");
+                };
+                client_nonce
+            };
+
+            match host_kind {
+                HostKind::Native => {
+                    let nonce = expected_nonce.as_deref().expect("native nonce");
+                    assert!(is_lowercase_uuid_v4(nonce), "invalid UUIDv4: {nonce}");
+                }
+                HostKind::Web => assert_eq!(expected_nonce, None),
+            }
+            assert_eq!(port.sent_nonces, vec![expected_nonce.clone()]);
+            assert!(matches!(
+                flow.step(),
+                SignInStep::WaitingMagicLink { client_nonce, .. } if client_nonce == &expected_nonce
+            ));
+            block_on(flow.complete_magic_link(&mut port, "lin@example.com", "tok".into())).unwrap();
+            assert_eq!(port.exchanged_nonces, vec![expected_nonce]);
+        }
     }
 }

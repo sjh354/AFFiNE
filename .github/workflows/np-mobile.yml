@@ -236,6 +236,7 @@ jobs:
       - name: Mobile block search tests
         working-directory: packages/frontend
         run: |
+          cargo test --locked -p affine-block-search --features extract,index
           cargo test --locked -p affine-mobile --features block-search --test block_search_mount
           cargo test --locked -p affine-mobile --features block-search --lib host_sync_bridge::block_search
 

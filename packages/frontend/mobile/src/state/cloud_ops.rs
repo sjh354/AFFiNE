@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 
 use affine_client::{
     AccountAccess, AuthError, ClientError, CredentialVault, DEFAULT_CLOUD_SERVER_ID, EnableCloud,
-    ServerEntry, SignInStep, SignOutChoice, SignOutGuard, WorkspaceSyncStatus,
-    remote::{CaptchaProof, ServerProbePort, SessionGrant, SessionInfo, SessionPort},
+    OAuthProvider, ServerEntry, SignInFlow, SignInStep, SignOutChoice, SignOutGuard,
+    WorkspaceSyncStatus,
+    remote::{CaptchaProof, ServerProbe, ServerProbePort, SessionGrant, SessionInfo, SessionPort},
 };
 use affine_store::{AccountScope, CanonicalOrigin};
 
@@ -17,41 +18,51 @@ impl CloudShellState {
         Self::oauth_providers_for_entry(self.selected_server_entry())
     }
 
-    /// Resolves enabled OAuth providers from `entry.config["oauthProviders"]`.
+    /// Resolves enabled OAuth providers from the server entry's typed capabilities.
     pub fn oauth_providers_for_entry(entry: Option<&ServerEntry>) -> Vec<MobileOAuthProvider> {
-        let Some(config) = entry.and_then(|e| e.config.as_ref()) else {
-            return MobileOAuthProvider::ALL.to_vec();
-        };
-        if let Some(arr) = config.get("oauthProviders").and_then(|v| v.as_array()) {
-            let mut out = Vec::with_capacity(arr.len());
-            for item in arr {
-                let parsed =
-                    item.as_str()
-                        .and_then(|raw| match raw.trim().to_ascii_lowercase().as_str() {
-                            "google" => Some(MobileOAuthProvider::Google),
-                            "github" => Some(MobileOAuthProvider::GitHub),
-                            "apple" => Some(MobileOAuthProvider::Apple),
-                            "oidc" => Some(MobileOAuthProvider::Oidc),
-                            _ => None,
-                        });
-                if let Some(provider) = parsed
-                    && !out.contains(&provider)
-                {
-                    out.push(provider);
-                }
-            }
-            return out;
-        }
-        if let Some(features) = config.get("features").and_then(|v| v.as_array()) {
-            let has_oauth = features
+        match entry.and_then(ServerEntry::oauth_providers) {
+            Some(providers) => providers
                 .iter()
-                .filter_map(|v| v.as_str())
-                .any(|f| f.eq_ignore_ascii_case("oauth"));
-            if !has_oauth {
-                return Vec::new();
-            }
+                .map(|provider| match provider {
+                    OAuthProvider::Google => MobileOAuthProvider::Google,
+                    OAuthProvider::GitHub => MobileOAuthProvider::GitHub,
+                    OAuthProvider::Apple => MobileOAuthProvider::Apple,
+                    OAuthProvider::Oidc => MobileOAuthProvider::Oidc,
+                })
+                .collect(),
+            None => MobileOAuthProvider::ALL.to_vec(),
         }
-        MobileOAuthProvider::ALL.to_vec()
+    }
+
+    /// Records a server probe only when `server_id` still resolves to `expected_origin`.
+    pub fn record_server_probe(
+        &mut self,
+        server_id: &str,
+        expected_origin: &CanonicalOrigin,
+        probe: &ServerProbe,
+        clear_idle_flow: bool,
+    ) -> bool {
+        let origin_matches = self
+            .registry
+            .get(server_id)
+            .and_then(|entry| CanonicalOrigin::parse(&entry.base_url).ok())
+            .as_ref()
+            == Some(expected_origin);
+        if !origin_matches {
+            return false;
+        }
+        self.record_server_version(server_id, probe.version.clone());
+        self.registry.record_probe(server_id, probe);
+        if clear_idle_flow
+            && self.selected_server_id == server_id
+            && matches!(
+                self.sign_in_flow.as_ref().map(SignInFlow::step),
+                Some(SignInStep::Idle)
+            )
+        {
+            self.sign_in_flow = None;
+        }
+        true
     }
 
     /// Validates an email address matching AFFiNE `0.27.5` rules (rejecting control chars and
@@ -390,13 +401,13 @@ impl MobileAppState {
             self.cloud.sign_in_error = Some(msg.clone());
             return Err(msg);
         }
+        self.cloud.sign_in_flow = None;
         if self.cloud.ensure_sign_in_flow().is_none() {
             return Err("missing server".to_string());
         }
         let Some(mut flow) = self.cloud.sign_in_flow.take() else {
             return Err("missing server".to_string());
         };
-        flow.cancel();
         let res = flow.submit_email(port, &email, now_ms).await;
         let next_field = match flow.step() {
             SignInStep::EnteringPassword { .. } => Some(SignInField::Password),
@@ -450,41 +461,17 @@ impl MobileAppState {
         self.apply_sign_in_step_result(res, None, now_ms)
     }
 
-    pub(crate) async fn request_magic_link_for_client(
-        flow: &mut affine_client::SignInFlow,
-        port: &mut dyn SessionPort,
-        native_client: bool,
-        client_nonce: Option<&str>,
-        now_ms: i64,
-    ) -> Result<(), AuthError> {
-        let nonce = match client_nonce {
-            Some(nonce) => Some(nonce.to_owned()),
-            None if native_client => {
-                Some(affine_client::random_uuid_v4().map_err(AuthError::Random)?)
-            }
-            None => None,
-        };
-        flow.request_magic_link(port, nonce, now_ms).await
-    }
-
     pub async fn resend_magic_link_with_port(
         &mut self,
         port: &mut dyn SessionPort,
-        client_nonce: Option<&str>,
         now_ms: i64,
     ) -> Result<(), String> {
         let Some(mut flow) = self.cloud.sign_in_flow.take() else {
             return Err("no active sign-in flow".to_string());
         };
-        let native_client = self.cloud.is_native_host();
-        let res = Self::request_magic_link_for_client(
-            &mut flow,
-            port,
-            native_client,
-            client_nonce,
-            now_ms,
-        )
-        .await;
+        let res = flow
+            .request_magic_link_for_host(port, self.cloud.registry.platform().host_kind(), now_ms)
+            .await;
         self.cloud.sign_in_flow = Some(flow);
         self.apply_sign_in_step_result(res, None, now_ms)
     }

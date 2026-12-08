@@ -409,7 +409,7 @@ impl DesktopCloudHost for WebHost {
 
     fn oauth_redirect_uri(&mut self) -> SourceFuture<'_, String> {
         // Keep the redirect empty so `/api/oauth/preflight` accepts proxied page origins.
-        Box::pin(async { Ok(crate::web_oauth_redirect_uri()) })
+        Box::pin(async { Ok(String::new()) })
     }
 
     fn open_authorization_url<'a>(

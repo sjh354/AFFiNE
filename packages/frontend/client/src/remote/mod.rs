@@ -75,7 +75,7 @@ pub use opaque::{
     OpaqueReply, ReservedEvent,
 };
 pub use probe::{
-    MIN_SUPPORTED_SERVER_VERSION, ServerCapabilities, ServerDeployment, ServerProbe,
+    MIN_SUPPORTED_SERVER_VERSION, OAuthProvider, ServerCapabilities, ServerDeployment, ServerProbe,
     ServerProbePort, ensure_supported_server_version, is_supported_server_version,
 };
 pub use public_reader::{PublicDocBlob, PublicDocBundle, PublicDocHead, PublicDocReader};

@@ -119,11 +119,12 @@ impl MobileShellView {
             drop(checkout);
             let _ = view.update(cx, |shell, cx| {
                 if let Ok(Some(probe)) = &probe_res {
-                    shell
-                        .state
-                        .cloud
-                        .record_server_version(&selected_id, probe.version.clone());
-                    shell.state.cloud.registry.record_probe(&selected_id, probe);
+                    shell.state.cloud.record_server_probe(
+                        &selected_id,
+                        &selected_origin,
+                        probe,
+                        true,
+                    );
                 }
                 if shell.finish_native_auth_probe(&selected_origin, probe_gen, session_gen) {
                     match probe_res {
@@ -248,15 +249,12 @@ impl MobileShellView {
             let _ = view.update(cx, |shell, cx| {
                 let is_current = shell.state.finish_sign_in_request(req_gen, session_gen);
                 if let Some(probe) = probed {
-                    shell
-                        .state
-                        .cloud
-                        .record_server_version(&selected_id, probe.version.clone());
-                    shell
-                        .state
-                        .cloud
-                        .registry
-                        .record_probe(&selected_id, &probe);
+                    shell.state.cloud.record_server_probe(
+                        &selected_id,
+                        &selected_origin,
+                        &probe,
+                        !is_current,
+                    );
                 }
                 if is_current {
                     if let Ok(ref url) = res
@@ -382,15 +380,12 @@ impl MobileShellView {
             let _ = view.update(cx, |shell, cx| {
                 let is_current = shell.state.finish_sign_in_request(req_gen, session_gen);
                 if let Some(probe) = probed {
-                    shell
-                        .state
-                        .cloud
-                        .record_server_version(&selected_id, probe.version.clone());
-                    shell
-                        .state
-                        .cloud
-                        .registry
-                        .record_probe(&selected_id, &probe);
+                    shell.state.cloud.record_server_probe(
+                        &selected_id,
+                        &selected_origin,
+                        &probe,
+                        !is_current,
+                    );
                 }
                 if is_current {
                     shell.state.cloud.sign_in_flow = Some(flow);
@@ -558,17 +553,12 @@ impl MobileShellView {
             self.dispatch_native_auth(NativeAuthAction::RequestMagicLink);
             return;
         }
-        let native_client = self.state.cloud.is_native_host();
+        let host_kind = self.state.cloud.registry.platform().host_kind();
         self.spawn_flow_step(now_ms, cx, move |flow, port| {
             Box::pin(async move {
-                let res = crate::MobileAppState::request_magic_link_for_client(
-                    flow,
-                    port,
-                    native_client,
-                    None,
-                    now_ms,
-                )
-                .await;
+                let res = flow
+                    .request_magic_link_for_host(port, host_kind, now_ms)
+                    .await;
                 let next_field = matches!(flow.step(), SignInStep::SolvingCaptcha { .. })
                     .then_some(SignInField::Captcha);
                 (res, next_field)
@@ -790,14 +780,17 @@ impl MobileShellView {
 #[cfg(test)]
 mod tests {
     use affine_client::{
-        ServerEntry,
-        remote::{ServerCapabilities, ServerDeployment, ServerProbe, ServerProbePort},
+        DEFAULT_CLOUD_SERVER_ID, PlatformKind, ServerEntry,
+        remote::{
+            OAuthProvider, ServerCapabilities, ServerDeployment, ServerProbe, ServerProbePort,
+        },
     };
+    use affine_store::CanonicalOrigin;
     use serde_json::json;
     use ui_tokens::ThemeMode;
 
     use super::selected_server_captcha;
-    use crate::{MobileLocale, showcase::seed_showcase_state};
+    use crate::{MobileLocale, showcase::seed_showcase_state, state::MobileReleaseChannel};
 
     struct StaticProbe(ServerProbe);
 
@@ -834,6 +827,7 @@ mod tests {
                 deployment: ServerDeployment::Selfhosted,
                 has_payment: false,
             }),
+            oauth_providers: Some(vec![OAuthProvider::Google]),
             config: Some(json!({ "name": "Cached Captcha" })),
         });
         let (_, cached_true_id) = {
@@ -854,6 +848,7 @@ mod tests {
                 deployment: ServerDeployment::Cloud,
                 has_payment: true,
             }),
+            oauth_providers: None,
             config: None,
         });
         let (_, cached_false_id) = {
@@ -911,5 +906,101 @@ mod tests {
                 .record_probe("legacy-srv", &probe_true.0)
         );
         assert!(selected_server_captcha(&legacy_state));
+    }
+
+    #[test]
+    fn record_server_probe_rejects_cross_origin_and_refreshes_matching_idle_flow() {
+        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+        state
+            .cloud
+            .set_platform_and_channel(PlatformKind::Android, MobileReleaseChannel::Stable);
+        let stable_origin = CanonicalOrigin::parse(
+            state
+                .cloud
+                .registry
+                .get(DEFAULT_CLOUD_SERVER_ID)
+                .unwrap()
+                .base_url
+                .as_str(),
+        )
+        .unwrap();
+        state
+            .cloud
+            .set_platform_and_channel(PlatformKind::Android, MobileReleaseChannel::Canary);
+        let canary_origin = CanonicalOrigin::parse(
+            state
+                .cloud
+                .registry
+                .get(DEFAULT_CLOUD_SERVER_ID)
+                .unwrap()
+                .base_url
+                .as_str(),
+        )
+        .unwrap();
+        assert_ne!(stable_origin, canary_origin);
+
+        // Open sign-in sheet on Canary (creates an idle flow with captcha = false).
+        state.open_sign_in_sheet(None, None, None, 0.0);
+        assert!(state.cloud.sign_in_flow.is_some());
+
+        // Late probe from the previous Stable origin must be dropped without mutating Canary.
+        let stable_probe = ServerProbe {
+            name: "Stable Cloud".into(),
+            version: "0.27.5".into(),
+            captcha_required: true,
+            capabilities: Some(ServerCapabilities {
+                deployment: ServerDeployment::Cloud,
+                has_payment: true,
+            }),
+            oauth_providers: Some(vec![OAuthProvider::Google]),
+            config: Some(json!({ "name": "Stable Cloud" })),
+        };
+        assert!(!state.cloud.record_server_probe(
+            DEFAULT_CLOUD_SERVER_ID,
+            &stable_origin,
+            &stable_probe,
+            true,
+        ));
+        assert!(
+            !state
+                .cloud
+                .server_versions
+                .contains_key(DEFAULT_CLOUD_SERVER_ID)
+        );
+        let canary_entry = state.cloud.registry.get(DEFAULT_CLOUD_SERVER_ID).unwrap();
+        assert_eq!(canary_entry.cached_capabilities(), None);
+        assert_eq!(canary_entry.oauth_providers(), None);
+        assert!(!canary_entry.captcha_required());
+        assert!(state.cloud.sign_in_flow.is_some());
+
+        // Matching Canary probe records typed fields and clears the stale idle flow.
+        let canary_probe = ServerProbe {
+            name: "Canary Cloud".into(),
+            version: "0.28.0".into(),
+            captcha_required: true,
+            capabilities: Some(ServerCapabilities {
+                deployment: ServerDeployment::Cloud,
+                has_payment: false,
+            }),
+            oauth_providers: Some(vec![OAuthProvider::GitHub, OAuthProvider::Oidc]),
+            config: Some(json!({ "name": "Canary Cloud" })),
+        };
+        assert!(state.cloud.record_server_probe(
+            DEFAULT_CLOUD_SERVER_ID,
+            &canary_origin,
+            &canary_probe,
+            true,
+        ));
+        assert_eq!(
+            state.cloud.server_versions.get(DEFAULT_CLOUD_SERVER_ID),
+            Some(&"0.28.0".to_string())
+        );
+        let updated = state.cloud.registry.get(DEFAULT_CLOUD_SERVER_ID).unwrap();
+        assert_eq!(
+            updated.oauth_providers(),
+            Some(&[OAuthProvider::GitHub, OAuthProvider::Oidc][..])
+        );
+        assert!(updated.captcha_required());
+        assert!(state.cloud.sign_in_flow.is_none());
     }
 }

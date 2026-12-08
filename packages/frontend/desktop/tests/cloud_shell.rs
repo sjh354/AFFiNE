@@ -50,6 +50,8 @@ struct Memory {
     profile_errors: BTreeMap<AccountScope, RemoteError>,
     #[cfg(test)]
     workspace_requests: Vec<AccountScope>,
+    #[cfg(test)]
+    magic_link_nonces: Vec<Option<String>>,
 }
 
 impl PendingOnceCloudHost {
@@ -120,9 +122,16 @@ impl SessionPort for PendingOnceCloudHost {
         &'a mut self,
         _: &'a CanonicalOrigin,
         _: &'a str,
-        _: Option<&'a str>,
+        nonce: Option<&'a str>,
         _: Option<CaptchaProof>,
     ) -> RemoteFuture<'a, ()> {
+        #[cfg(not(test))]
+        let _ = nonce;
+        #[cfg(test)]
+        self.inner
+            .borrow_mut()
+            .magic_link_nonces
+            .push(nonce.map(str::to_owned));
         Box::pin(async { Ok(()) })
     }
 
@@ -263,6 +272,7 @@ impl ServerProbePort for PendingOnceCloudHost {
                 version: "canary".into(),
                 captcha_required: false,
                 capabilities: None,
+                oauth_providers: None,
                 config: None,
             })
         })
@@ -1202,5 +1212,59 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn desktop_cloud_magic_link_uses_uuid_v4_nonce_on_native_and_none_on_web() {
+        fn is_lowercase_uuid_v4(value: &str) -> bool {
+            let bytes = value.as_bytes();
+            bytes.len() == 36
+                && bytes[8] == b'-'
+                && bytes[13] == b'-'
+                && bytes[18] == b'-'
+                && bytes[23] == b'-'
+                && bytes[14] == b'4'
+                && matches!(bytes[19], b'8' | b'9' | b'a' | b'b')
+                && bytes.iter().enumerate().all(|(idx, b)| {
+                    matches!(idx, 8 | 13 | 18 | 23) || matches!(b, b'0'..=b'9' | b'a'..=b'f')
+                })
+        }
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for (platform, expect_nonce) in [(PlatformKind::Desktop, true), (PlatformKind::Web, false)]
+        {
+            let host = PendingOnceCloudHost::new();
+            let mut cloud = DesktopCloud::new(
+                platform,
+                host.account.origin.clone(),
+                Box::new(host.clone()),
+                Box::new(host.clone()),
+                Box::new(host.clone()),
+            );
+            cloud
+                .begin_sign_in(host.account.origin.clone(), None)
+                .unwrap();
+            rt.block_on(cloud.sign_in(
+                affine_desktop::cloud::DesktopSignInAction::Email("alice@example.com".into()),
+                0,
+            ))
+            .unwrap();
+            rt.block_on(cloud.sign_in(
+                affine_desktop::cloud::DesktopSignInAction::MagicLink,
+                affine_client::auth::RESEND_COOLDOWN_MS,
+            ))
+            .unwrap();
+            let nonces = host.inner.borrow().magic_link_nonces.clone();
+            assert_eq!(nonces.len(), 1, "{platform:?}");
+            if expect_nonce {
+                let nonce = nonces[0].as_deref().expect("native desktop nonce");
+                assert!(is_lowercase_uuid_v4(nonce), "{platform:?}: {nonce}");
+            } else {
+                assert_eq!(nonces[0], None, "{platform:?}");
+            }
+        }
     }
 }

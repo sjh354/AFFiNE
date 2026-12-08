@@ -19,7 +19,7 @@ use crate::{
     ClientError, ClientResult,
     host::{BuildChannel, HostKind, PlatformKind},
     remote::{
-        RemoteError, ServerCapabilities, ServerProbe, ServerProbePort,
+        OAuthProvider, RemoteError, ServerCapabilities, ServerProbe, ServerProbePort,
         ensure_supported_server_version,
     },
 };
@@ -61,6 +61,8 @@ pub struct ServerEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub captcha_required: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_providers: Option<Vec<OAuthProvider>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<Value>,
 }
 
@@ -75,9 +77,18 @@ impl ServerEntry {
         self.captcha_required.unwrap_or(false)
     }
 
+    /// Return the typed OAuth providers cached from the latest probe, if known.
+    ///
+    /// Returns `Some(&[])` when the server explicitly disables OAuth or advertises an empty
+    /// provider list, and `None` when the server has not yet reported OAuth provider metadata.
+    pub fn oauth_providers(&self) -> Option<&[OAuthProvider]> {
+        self.oauth_providers.as_deref()
+    }
+
     fn apply_probe(&mut self, probe: &ServerProbe) {
         self.capabilities = probe.capabilities;
         self.captcha_required = Some(probe.captcha_required);
+        self.oauth_providers = probe.oauth_providers.clone();
         self.config = Some(verified_config(probe));
     }
 }
@@ -102,6 +113,7 @@ impl ServerRegistry {
                 built_in: true,
                 capabilities: None,
                 captcha_required: None,
+                oauth_providers: None,
                 config: None,
             }],
         }
@@ -219,6 +231,7 @@ impl ServerRegistry {
                 {
                     target.capabilities = entry.capabilities;
                     target.captcha_required = entry.captcha_required;
+                    target.oauth_providers = entry.oauth_providers.clone();
                     if entry.config.is_some() {
                         target.config = entry.config.clone();
                     }
@@ -235,6 +248,7 @@ impl ServerRegistry {
             {
                 added.capabilities = entry.capabilities;
                 added.captcha_required = entry.captcha_required;
+                added.oauth_providers = entry.oauth_providers.clone();
             }
         }
     }
@@ -282,6 +296,7 @@ impl ServerRegistry {
             built_in: false,
             capabilities: None,
             captcha_required: None,
+            oauth_providers: None,
             config,
         });
         Ok(&self.servers[pos])
@@ -336,6 +351,7 @@ impl ServerRegistry {
                 config.insert("version".into(), Value::String(version));
                 entry.capabilities = None;
                 entry.captcha_required = None;
+                entry.oauth_providers = None;
                 entry.config = Some(Value::Object(config));
                 Err(RemoteError::UnsupportedServerVersion.into())
             }
@@ -711,6 +727,7 @@ mod tests {
                             deployment: crate::remote::ServerDeployment::Selfhosted,
                             has_payment: false,
                         }),
+                        oauth_providers: Some(vec![OAuthProvider::GitHub]),
                         config: Some(serde_json::json!({ "name": "Team" })),
                     })
                 })
@@ -738,6 +755,7 @@ mod tests {
         );
         assert_eq!(entry.captcha_required, Some(true));
         assert!(entry.captcha_required());
+        assert_eq!(entry.oauth_providers(), Some(&[OAuthProvider::GitHub][..]));
         assert_eq!(
             entry.config,
             Some(serde_json::json!({ "name": "Team", "version": "0.27.5" }))
@@ -802,6 +820,7 @@ mod tests {
             built_in: true,
             capabilities: Some(caps),
             captcha_required: Some(true),
+            oauth_providers: Some(vec![OAuthProvider::Google, OAuthProvider::Apple]),
             config: Some(serde_json::json!({ "version": "0.27.5" })),
         };
         let encoded = serde_json::to_string(&entry).unwrap();
@@ -809,6 +828,10 @@ mod tests {
         assert_eq!(decoded, entry);
         assert_eq!(decoded.cached_capabilities(), Some(&caps));
         assert!(decoded.captcha_required());
+        assert_eq!(
+            decoded.oauth_providers(),
+            Some(&[OAuthProvider::Google, OAuthProvider::Apple][..])
+        );
 
         let legacy_json = serde_json::json!({
             "id": "self-1",
@@ -822,6 +845,7 @@ mod tests {
         assert_eq!(legacy.cached_capabilities(), None);
         assert_eq!(legacy.captcha_required, None);
         assert!(!legacy.captcha_required());
+        assert_eq!(legacy.oauth_providers(), None);
     }
 
     #[test]
@@ -835,6 +859,7 @@ mod tests {
             version: "0.28.0".into(),
             captcha_required: true,
             capabilities: Some(caps),
+            oauth_providers: Some(vec![OAuthProvider::Google, OAuthProvider::GitHub]),
             config: Some(serde_json::json!({ "name": "AFFiNE Cloud" })),
         };
         let self_caps = ServerCapabilities {
@@ -846,6 +871,7 @@ mod tests {
             version: "0.28.0".into(),
             captcha_required: true,
             capabilities: Some(self_caps),
+            oauth_providers: Some(vec![OAuthProvider::Oidc]),
             config: Some(serde_json::json!({ "name": "Team" })),
         };
 
@@ -861,15 +887,49 @@ mod tests {
         let android_official = android.get(DEFAULT_CLOUD_SERVER_ID).unwrap();
         assert_eq!(android_official.cached_capabilities(), Some(&caps));
         assert!(android_official.captcha_required());
+        assert_eq!(
+            android_official.oauth_providers(),
+            Some(&[OAuthProvider::Google, OAuthProvider::GitHub][..])
+        );
         let android_team = android.get("team").unwrap();
         assert_eq!(android_team.cached_capabilities(), Some(&self_caps));
         assert!(android_team.captcha_required());
+        assert_eq!(
+            android_team.oauth_providers(),
+            Some(&[OAuthProvider::Oidc][..])
+        );
 
         let mut canary = ServerRegistry::for_channel(PlatformKind::Android, BuildChannel::Canary);
         canary.preserve_entries_from(android.list());
         let canary_official = canary.get(DEFAULT_CLOUD_SERVER_ID).unwrap();
         assert_eq!(canary_official.cached_capabilities(), None);
         assert!(!canary_official.captcha_required());
+        assert_eq!(canary_official.oauth_providers(), None);
         assert!(canary.get("team").unwrap().captcha_required());
+        assert_eq!(
+            canary.get("team").unwrap().oauth_providers(),
+            Some(&[OAuthProvider::Oidc][..])
+        );
+
+        struct UnsupportedProbe;
+        impl ServerProbePort for UnsupportedProbe {
+            fn probe<'a>(
+                &'a mut self,
+                _origin: &'a CanonicalOrigin,
+            ) -> crate::remote::RemoteFuture<'a, ServerProbe> {
+                Box::pin(async { Err(RemoteError::UnsupportedServerVersion) })
+            }
+        }
+        assert_eq!(
+            crate::test_ports::block_on(
+                canary.refresh_server_config(&mut UnsupportedProbe, "team")
+            )
+            .map(|_| ()),
+            Err(ClientError::Remote(RemoteError::UnsupportedServerVersion))
+        );
+        let downgraded = canary.get("team").unwrap();
+        assert_eq!(downgraded.cached_capabilities(), None);
+        assert_eq!(downgraded.captcha_required, None);
+        assert_eq!(downgraded.oauth_providers(), None);
     }
 }

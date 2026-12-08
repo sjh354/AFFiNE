@@ -430,12 +430,11 @@ impl DesktopCloud {
                 None
             }
             Action::Code(code) => Some(flow.submit_code(services, code).await?),
-            Action::SendCode => {
-                flow.request_code(services, now_ms).await?;
-                None
-            }
+            Action::SendCode => flow.request_code(services, now_ms).await.map(|()| None)?,
             Action::MagicLink => {
-                flow.request_magic_link(services, None, now_ms).await?;
+                let host = self.registry.platform().host_kind();
+                flow.request_magic_link_for_host(services, host, now_ms)
+                    .await?;
                 None
             }
             Action::Captcha(proof) => {

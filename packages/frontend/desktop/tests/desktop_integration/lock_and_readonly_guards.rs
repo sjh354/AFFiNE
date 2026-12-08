@@ -406,6 +406,7 @@ impl ServerProbePort for ReadonlyCloudHost {
                 version: "canary".into(),
                 captcha_required: false,
                 capabilities: None,
+                oauth_providers: None,
                 config: None,
             })
         })

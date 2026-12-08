@@ -13,15 +13,6 @@ pub fn is_web_desktop_public_url(url: &str, origin: &str) -> bool {
     public_address(url, origin).is_some()
 }
 
-/// Return an empty redirect URI for OAuth preflight on Web Desktop.
-///
-/// The server builds its own callback URL from its configured origin.
-/// A page origin fails cross-origin validation when `/api/*` proxies to another host.
-#[cfg(any(target_arch = "wasm32", test))]
-pub(crate) fn web_oauth_redirect_uri() -> String {
-    String::new()
-}
-
 #[cfg(target_arch = "wasm32")]
 mod http_transport;
 
@@ -361,7 +352,7 @@ mod mount {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_web_desktop_public_url, web_oauth_redirect_uri};
+    use super::is_web_desktop_public_url;
 
     #[test]
     fn matches_only_same_origin_share_urls() {
@@ -382,10 +373,5 @@ mod tests {
         ] {
             assert_eq!(is_web_desktop_public_url(url, origin), expected, "{url}");
         }
-    }
-
-    #[test]
-    fn oauth_redirect_uri_is_empty() {
-        assert_eq!(web_oauth_redirect_uri(), "");
     }
 }

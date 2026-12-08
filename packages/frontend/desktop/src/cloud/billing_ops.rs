@@ -611,6 +611,7 @@ mod tests {
             built_in: true,
             capabilities,
             captcha_required,
+            oauth_providers: None,
             config: None,
         };
         let caps = ServerCapabilities {

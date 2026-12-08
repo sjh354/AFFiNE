@@ -8,6 +8,21 @@ use super::{RemoteError, RemoteFuture};
 pub const MIN_SUPPORTED_SERVER_VERSION: &str = "0.27.5";
 const MIN_SUPPORTED_RELEASE: (u64, u64, u64) = (0, 27, 5);
 
+/// Typed OAuth provider advertised by a server.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OAuthProvider {
+    Google,
+    #[serde(rename = "github", alias = "GitHub")]
+    GitHub,
+    Apple,
+    Oidc,
+}
+
+impl OAuthProvider {
+    pub const ALL: [Self; 4] = [Self::Google, Self::GitHub, Self::Apple, Self::Oidc];
+}
+
 /// What a server reports about itself before it is added.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ServerProbe {
@@ -15,6 +30,7 @@ pub struct ServerProbe {
     pub version: String,
     pub captcha_required: bool,
     pub capabilities: Option<ServerCapabilities>,
+    pub oauth_providers: Option<Vec<OAuthProvider>>,
     pub config: Option<Value>,
 }
 

@@ -30,7 +30,6 @@ use affine_mobile::{
     state::{MobileCloudHost, SignInField},
 };
 use affine_store::{AccountScope, CanonicalOrigin};
-use serde_json::json;
 use ui::{
     Application, Bounds, EntityInputHandler, HeadlessPlatform, WindowBounds, WindowHandle,
     WindowOptions, point, prelude::*, px, size,
@@ -345,13 +344,20 @@ fn sign_in_email_validation_blocks_invalid_and_dynamic_oauth_providers() {
     state
         .cloud
         .registry
-        .add_self_hosted_server(
+        .add_probed_self_hosted_server(
             "self-1",
             "https://cloud.example.com",
-            Some(json!({
-                "version": "0.27.5",
-                "oauthProviders": ["GitHub", "OIDC"]
-            })),
+            &affine_client::remote::ServerProbe {
+                name: "Self".into(),
+                version: "0.27.5".into(),
+                captcha_required: false,
+                capabilities: None,
+                oauth_providers: Some(vec![
+                    affine_client::OAuthProvider::GitHub,
+                    affine_client::OAuthProvider::Oidc,
+                ]),
+                config: None,
+            },
         )
         .expect("add server");
     state.cloud.select_server("self-1");
@@ -453,10 +459,17 @@ fn sign_in_a11y_omits_oauth_nodes_when_server_disables_oauth() {
     state
         .cloud
         .registry
-        .add_self_hosted_server(
+        .add_probed_self_hosted_server(
             "self-no-oauth",
             "https://private.example.com",
-            Some(json!({ "version": "0.27.5", "oauthProviders": [] })),
+            &affine_client::remote::ServerProbe {
+                name: "Private".into(),
+                version: "0.27.5".into(),
+                captcha_required: false,
+                capabilities: None,
+                oauth_providers: Some(Vec::new()),
+                config: None,
+            },
         )
         .expect("add server");
     state.cloud.select_server("self-no-oauth");
@@ -1119,10 +1132,17 @@ fn sign_in_replies_follow_the_server_that_submitted_them() {
             state
                 .cloud
                 .registry
-                .add_self_hosted_server(
+                .add_probed_self_hosted_server(
                     SELF_HOSTED,
                     SELF_HOSTED_URL,
-                    Some(json!({ "version": "0.27.5", "oauthProviders": ["GitHub"] })),
+                    &affine_client::remote::ServerProbe {
+                        name: "Self".into(),
+                        version: "0.27.5".into(),
+                        captcha_required: false,
+                        capabilities: None,
+                        oauth_providers: Some(vec![affine_client::OAuthProvider::GitHub]),
+                        config: None,
+                    },
                 )
                 .expect("add test server");
             state.cloud.select_server(SELF_HOSTED);
@@ -1293,7 +1313,7 @@ fn sign_in_magic_link_resend_sends_fresh_csprng_client_nonce_on_native() {
             pending_oauth: None,
             magic_link_nonces: Some(Arc::clone(&magic_link_nonces)),
         };
-        rt.block_on(v.state.resend_magic_link_with_port(&mut port, None, now_ms))
+        rt.block_on(v.state.resend_magic_link_with_port(&mut port, now_ms))
             .expect("initial magic link");
         cx.notify();
     });
@@ -1338,11 +1358,8 @@ fn sign_in_magic_link_resend_sends_fresh_csprng_client_nonce_on_native() {
             pending_oauth: None,
             magic_link_nonces: Some(Arc::clone(&magic_link_nonces)),
         };
-        rt.block_on(
-            v.state
-                .resend_magic_link_with_port(&mut port, None, 125_000),
-        )
-        .expect("web magic link resend");
+        rt.block_on(v.state.resend_magic_link_with_port(&mut port, 125_000))
+            .expect("web magic link resend");
     });
     let recorded = magic_link_nonces.lock().unwrap().clone();
     assert_eq!(recorded.len(), 3);

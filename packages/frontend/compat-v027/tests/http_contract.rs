@@ -749,3 +749,40 @@ async fn native_code_request_and_exchange_send_the_same_adapter_nonce() {
         json!({"email":MAIL,"token":"123456","client_nonce":nonce})
     );
 }
+
+#[tokio::test]
+async fn start_oauth_with_empty_redirect_uri_sends_null_or_omits_redirect_uri() {
+    let scope = scope();
+    for (is_native, redirect_uri, expected_redirect) in
+        [(false, "", None), (true, "", None), (false, "/", Some("/"))]
+    {
+        let replies = [reply(
+            json!({"url": "https://accounts.example.com/oauth?state=state-empty"}),
+        )];
+        let mut adapter = if is_native {
+            native(replies)
+        } else {
+            web(replies)
+        };
+        adapter
+            .start_oauth(&scope.origin, "Google", redirect_uri)
+            .await
+            .unwrap();
+        let req = adapter.into_transport().requests;
+        assert_eq!(req.len(), 1);
+        assert!(req[0].url.ends_with("/api/oauth/preflight"));
+        let body = json_body(&req[0]);
+        match expected_redirect {
+            None => assert!(
+                body.get("redirect_uri")
+                    .is_none_or(serde_json::Value::is_null),
+                "native={is_native}: {body}"
+            ),
+            Some(expected) => assert_eq!(
+                body.get("redirect_uri").and_then(serde_json::Value::as_str),
+                Some(expected),
+                "native={is_native}: {body}"
+            ),
+        }
+    }
+}

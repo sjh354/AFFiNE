@@ -98,6 +98,7 @@ fn capabilities_are_read_for_the_account_of_the_active_cloud_workspace() {
             built_in: false,
             capabilities: None,
             captcha_required: None,
+            oauth_providers: None,
             config: None,
         });
         // (access of the workspace account, the account to read for)
