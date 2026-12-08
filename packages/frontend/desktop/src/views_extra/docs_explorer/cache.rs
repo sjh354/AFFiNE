@@ -1,25 +1,27 @@
 use std::{
     borrow::Borrow,
     cell::{Cell, RefCell},
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     ops::Deref,
     rc::Rc,
     sync::Arc,
 };
 
 use affine_store::directory::DocMode;
+use ui::SharedString;
 use ui_tokens::ThemeMode;
 
 use super::{
-    DocOrder, DocRowKey,
+    DocOrder, DocRowKey, display_time,
     grouping::{ExplorerGroup, build_grouped_row_keys, group_display_order, group_docs},
-    order_docs,
+    order_docs, resolve_tag_color,
+    rows::doc_title,
 };
 use crate::{
     doc_store::{
         DesktopDocMeta, DesktopDocStore, DocViews, ExplorerGroupBy, ExplorerPropertySnapshot,
     },
-    i18n::Locale,
+    i18n::{Locale, WorkbenchStrings},
 };
 
 thread_local! {
@@ -97,7 +99,17 @@ impl RevSet {
     }
 }
 
-#[derive(Clone)]
+pub(super) struct CachedRowDisplay {
+    pub(super) doc_id: SharedString,
+    pub(super) title: SharedString,
+    pub(super) summary: SharedString,
+    pub(super) created_label: Option<SharedString>,
+    pub(super) updated_label: SharedString,
+    pub(super) tag_chips: Rc<[(SharedString, u32)]>,
+}
+
+type RowDisplayCache = RefCell<HashMap<SharedString, Rc<CachedRowDisplay>>>;
+
 pub(super) struct CachedExplorerOrder {
     pub(super) order_ids: Rc<Vec<String>>,
     pub(super) row_keys: Rc<Vec<DocRowKey>>,
@@ -105,6 +117,46 @@ pub(super) struct CachedExplorerOrder {
     pub(super) props: Rc<ExplorerPropertySnapshot>,
     /// The number of rows in `order_ids` that the selection holds. It is 0 when no selection runs.
     pub(super) selected_count: usize,
+    row_display: Rc<RowDisplayCache>,
+}
+
+impl CachedExplorerOrder {
+    pub(super) fn row_display(
+        &self,
+        doc: &DesktopDocMeta,
+        store: &DesktopDocStore,
+        theme: ThemeMode,
+        t: &'static WorkbenchStrings,
+    ) -> Rc<CachedRowDisplay> {
+        let mut rows = self.row_display.borrow_mut();
+        if let Some(row) = rows.get(doc.id.as_str()) {
+            return Rc::clone(row);
+        }
+        let views = store.views();
+        let row = Rc::new(CachedRowDisplay {
+            doc_id: SharedString::from(&doc.id),
+            title: doc_title(doc, t.untitled),
+            summary: SharedString::from(&doc.summary),
+            created_label: self
+                .props
+                .created_at_ms
+                .get(&doc.id)
+                .map(|&created| format!("Created {}", display_time(Some(created))).into()),
+            updated_label: display_time(Some(doc.updated_at_ms)).into(),
+            tag_chips: doc
+                .tags
+                .iter()
+                .map(|tag| {
+                    (
+                        views.tag_label(tag).into(),
+                        resolve_tag_color(tag, store, theme),
+                    )
+                })
+                .collect(),
+        });
+        rows.insert(row.doc_id.clone(), Rc::clone(&row));
+        row
+    }
 }
 
 pub(super) struct ExplorerOrderCache {
@@ -122,6 +174,8 @@ pub(super) struct ExplorerOrderCache {
     today_date: String,
     theme: ThemeMode,
     locale: Locale,
+    display_language: String,
+    row_display: Rc<RowDisplayCache>,
     order_ids: Rc<Vec<String>>,
     row_keys: Rc<Vec<DocRowKey>>,
     groups: Rc<Vec<ExplorerGroup>>,
@@ -143,6 +197,7 @@ impl ExplorerOrderCache {
         today_date: &str,
         theme: ThemeMode,
         locale: Locale,
+        display_language: &str,
     ) -> CachedExplorerOrder {
         let views = store.views();
         let selecting_grouped = group_by.is_some() && selecting;
@@ -162,6 +217,7 @@ impl ExplorerOrderCache {
                 && cached.today_date == today_date
                 && cached.theme == theme
                 && cached.locale == locale
+                && cached.display_language == display_language
                 && (Arc::ptr_eq(&cached.input_ids, &input_ids)
                     || cached.input_ids.as_ref() == input_ids.as_ref())
             {
@@ -173,6 +229,7 @@ impl ExplorerOrderCache {
                     groups: Rc::clone(&cached.groups),
                     props: Rc::clone(&cached.props),
                     selected_count,
+                    row_display: Rc::clone(&cached.row_display),
                 };
             }
             cached_props = Some(Rc::clone(&cached.props));
@@ -210,6 +267,7 @@ impl ExplorerOrderCache {
             (Rc::new(Vec::new()), order_ids, row_keys)
         };
 
+        let row_display = Rc::default();
         let mut fresh = Self {
             views,
             props: Rc::clone(&props),
@@ -224,6 +282,8 @@ impl ExplorerOrderCache {
             today_date: today_date.to_owned(),
             theme,
             locale,
+            display_language: display_language.to_owned(),
+            row_display: Rc::clone(&row_display),
             order_ids: Rc::clone(&order_ids),
             row_keys: Rc::clone(&row_keys),
             groups: Rc::clone(&groups),
@@ -237,6 +297,7 @@ impl ExplorerOrderCache {
             groups,
             props,
             selected_count,
+            row_display,
         }
     }
 
@@ -303,6 +364,7 @@ mod tests {
             "2026-12-03",
             ThemeMode::Light,
             Locale::En,
+            "en",
         )
     }
 
@@ -452,6 +514,98 @@ mod tests {
     }
 
     #[test]
+    fn row_display_is_lazy_and_follows_metadata_date_theme_and_language() {
+        use affine_store::workspace_db::{NavigationEdit, WorkspaceTag};
+
+        let mut store = DesktopDocStore::seed_showcase("2026-12-03");
+        let id = store.create_doc("", DocMode::Page, None, 2_000_000_000_100);
+        store
+            .directory
+            .db_mut()
+            .edit_navigation(
+                &NavigationEdit::CreateTag(WorkspaceTag {
+                    id: "topic".into(),
+                    name: "Topic".into(),
+                    color: "var(--affine-tag-blue)".into(),
+                }),
+                2_000_000_001,
+            )
+            .expect("create the tag");
+        store.load_navigation();
+        store.docs.get_mut(&id).expect("document").meta.tags = vec!["topic".into()];
+        store.touch_meta();
+
+        let slot = RefCell::new(None);
+        let empty = RevSet::default();
+        let resolve = |store: &mut DesktopDocStore, date, theme, language| {
+            let ids = Arc::clone(&store.views().visible);
+            ExplorerOrderCache::resolve(
+                &slot,
+                store,
+                ids,
+                None,
+                DocOrder::Updated,
+                false,
+                None,
+                &empty,
+                false,
+                &empty,
+                date,
+                theme,
+                Locale::parse(language),
+                language,
+            )
+        };
+        let display = |cached: &CachedExplorerOrder, store: &DesktopDocStore, theme, language| {
+            let meta = &store.get_doc(&id).expect("document").meta;
+            cached.row_display(meta, store, theme, crate::i18n::workbench(language))
+        };
+
+        let date = "2026-12-03";
+        let light = ThemeMode::Light;
+        let dark = ThemeMode::Dark;
+        let initial = resolve(&mut store, date, light, "en");
+        assert!(initial.row_keys.len() > 1);
+        assert!(initial.row_display.as_ref().borrow().is_empty());
+        let row = display(&initial, &store, light, "en");
+        assert_eq!(row.title, crate::i18n::workbench("en").untitled);
+        assert_eq!(row.tag_chips.as_ref(), &[("Topic".into(), 0xe1eeff)]);
+        assert_eq!(initial.row_display.as_ref().borrow().len(), 1);
+        let hit = resolve(&mut store, date, light, "en");
+        assert!(Rc::ptr_eq(&row, &display(&hit, &store, light, "en")));
+
+        let mut previous = row;
+        for (date, theme, language, color) in [
+            ("2026-12-04", light, "en", 0xe1eeff),
+            ("2026-12-04", dark, "en", 0x084388),
+            ("2026-12-04", dark, "en-US", 0x084388),
+            ("2026-12-04", dark, "de", 0x084388),
+        ] {
+            let cached = resolve(&mut store, date, theme, language);
+            assert!(cached.row_display.as_ref().borrow().is_empty());
+            let row = display(&cached, &store, theme, language);
+            assert!(!Rc::ptr_eq(&row, &previous));
+            assert_eq!(row.title, crate::i18n::workbench(language).untitled);
+            assert_eq!(row.tag_chips.as_ref(), &[("Topic".into(), color)]);
+            previous = row;
+        }
+
+        let date = "2026-12-04";
+        assert!(store.rename_doc(&id, "New title", 2_000_100_000_000));
+        let renamed = resolve(&mut store, date, dark, "de");
+        assert!(renamed.row_display.as_ref().borrow().is_empty());
+        let renamed = display(&renamed, &store, dark, "de");
+        assert_eq!(renamed.title, "New title");
+        assert_ne!(renamed.updated_label, previous.updated_label);
+
+        assert!(store.rename_tag("topic", "New tag"));
+        let retagged = resolve(&mut store, date, dark, "de");
+        assert!(retagged.row_display.as_ref().borrow().is_empty());
+        let retagged = display(&retagged, &store, dark, "de");
+        assert_eq!(retagged.tag_chips.as_ref(), &[("New tag".into(), 0x084388)]);
+    }
+
+    #[test]
     fn selected_count_follows_selection_revisions_order_changes_and_reused_sets() {
         let mut store = DesktopDocStore::seed_showcase("2026-12-03");
         let a = store.create_doc("Alpha Note", DocMode::Page, None, 2_000_000_000_100);
@@ -477,6 +631,7 @@ mod tests {
                 "2026-12-03",
                 ThemeMode::Light,
                 Locale::En,
+                "en",
             )
             .selected_count
         };

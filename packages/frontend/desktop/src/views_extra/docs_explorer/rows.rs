@@ -9,16 +9,17 @@ use ui::{
 use ui_tokens::{ThemeMode, icons};
 
 use super::{
-    Controls, DocAction, DocRowKey, ExplorerGroup, ExplorerState, PageWidth, display_time,
+    Controls, DocAction, DocRowKey, ExplorerState, PageWidth,
+    cache::{CachedExplorerOrder, CachedRowDisplay},
     doc_identity,
     grouping::{GROUP_HEADER_PREFIX, render_group_header},
-    max_width, resolve_tag_color, selection_icon, tag_chip,
+    max_width, selection_icon,
 };
 use crate::{
     DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG, SPLIT_ICON_SVG,
     STAR_FILLED_SVG, STAR_ICON_SVG, TRASH_ICON_SVG,
     dnd::{DragOrigin, DragSource},
-    doc_store::{DesktopDocMeta, DisplayPreference, DocViews, ExplorerPropertySnapshot},
+    doc_store::{DesktopDocMeta, DisplayPreference, ExplorerPropertySnapshot},
     theme_color, theme_tokens_for,
 };
 
@@ -26,10 +27,9 @@ use crate::{
 pub(super) fn doc_row(
     key: &DocRowKey,
     (grid, writable, can_split): (bool, bool, bool),
-    order: &Rc<Vec<String>>,
+    cached: &CachedExplorerOrder,
     prefs: &DisplayPreference,
-    props: &ExplorerPropertySnapshot,
-    groups: &Rc<Vec<ExplorerGroup>>,
+    t: &'static crate::i18n::WorkbenchStrings,
     palette: DesktopPalette,
     controls: &Controls,
     app: &App,
@@ -41,7 +41,7 @@ pub(super) fn doc_row(
     let selecting = state.selecting && writable;
 
     if let Some(group_key) = key.id.strip_prefix(GROUP_HEADER_PREFIX) {
-        let Some(group) = groups.iter().find(|g| g.key == group_key) else {
+        let Some(group) = cached.groups.iter().find(|g| g.key == group_key) else {
             return div().into_any_element();
         };
         let collapsed = state.collapsed_groups.contains(group_key);
@@ -61,15 +61,13 @@ pub(super) fn doc_row(
     let doc = &entry.meta;
     doc_item(
         doc,
-        (&store.views(), &|tag: &str| {
-            resolve_tag_color(tag, store, theme)
-        }),
+        &cached.row_display(doc, store, theme, t),
         (grid, writable, can_split),
         (selecting, state.selected.contains(&doc.id)),
         prefs,
-        props,
+        (&cached.props, t),
         (palette, theme),
-        (controls, order, app),
+        (controls, &cached.order_ids, app),
     )
 }
 
@@ -87,7 +85,7 @@ pub(super) fn doc_title(doc: &DesktopDocMeta, untitled: &'static str) -> SharedS
     if doc.title.trim().is_empty() {
         SharedString::new_static(untitled)
     } else {
-        doc.title.clone().into()
+        SharedString::from(&doc.title)
     }
 }
 
@@ -103,19 +101,22 @@ pub(super) fn empty(label: &'static str, palette: DesktopPalette) -> Div {
 #[allow(clippy::too_many_arguments)]
 fn doc_item(
     doc: &DesktopDocMeta,
-    (views, tag_color): (&DocViews, &impl Fn(&str) -> u32),
+    display: &CachedRowDisplay,
     (grid, writable, can_split): (bool, bool, bool),
     (selecting, selected): (bool, bool),
     prefs: &DisplayPreference,
-    props: &ExplorerPropertySnapshot,
+    (props, t): (
+        &ExplorerPropertySnapshot,
+        &'static crate::i18n::WorkbenchStrings,
+    ),
     (palette, theme): (DesktopPalette, ThemeMode),
     (controls, order, app): (&Controls, &Rc<Vec<String>>, &App),
 ) -> AnyElement {
-    let id = doc.id.clone();
-    let identity = doc_identity(&id);
+    let id = &display.doc_id;
+    let identity = doc_identity(id);
     let group = "desktop-explorer-row";
     let icon = doc_icon(doc);
-    let custom_icon = controls.shell.read(app).state.store.doc_icon(&id);
+    let custom_icon = controls.shell.read(app).state.store.doc_icon(id);
     let base = div()
         .id(("DesktopExplorerRow", identity))
         .snapshot(
@@ -127,12 +128,10 @@ fn doc_item(
         .cursor_pointer();
     let mut base = base.on_click(controls.row_click(id.clone(), order.clone(), writable));
     if writable && !selecting {
-        let (shell, source) = (
-            controls.shell.clone(),
-            DragSource::doc(&id, DragOrigin::List),
-        );
+        let shell = controls.shell.clone();
+        let id = id.clone();
         base = base.on_mouse_down(MouseButton::Left, move |event, window, app| {
-            let source = source.clone();
+            let source = DragSource::doc(id.as_str(), DragOrigin::List);
             shell.update(app, |shell, _| {
                 shell.begin_drag(source, event.position, window)
             });
@@ -151,7 +150,7 @@ fn doc_item(
 
     let actions = build_quick_actions(
         doc,
-        &id,
+        id,
         identity,
         (writable, can_split, selecting, selected),
         prefs,
@@ -161,9 +160,8 @@ fn doc_item(
         app,
     );
 
-    let t = crate::i18n::workbench(&controls.shell.read(app).state.display_language);
-    let title = doc_title(doc, t.untitled);
-    let show_list_body = !grid && prefs.show_doc_preview && !doc.summary.is_empty();
+    let title = display.title.clone();
+    let show_list_body = !grid && prefs.show_doc_preview && !display.summary.is_empty();
     let title_block = if show_list_body {
         div()
             .flex_1()
@@ -182,7 +180,7 @@ fn doc_item(
                     .truncate()
                     .text_size(px(12.0))
                     .text_color(palette.text_secondary)
-                    .child(doc.summary.clone()),
+                    .child(display.summary.clone()),
             )
             .into_any_element()
     } else {
@@ -226,9 +224,8 @@ fn doc_item(
         })
         .child(title_block);
 
-    let t = crate::i18n::workbench(&controls.shell.read(app).state.display_language);
-    let badges = render_display_badges(doc, prefs, props, views, tag_color, t, palette);
-    let inline_dates = render_inline_dates(doc, prefs, props, palette);
+    let badges = render_display_badges(doc, prefs, props, &display.tag_chips, t, palette);
+    let inline_dates = render_inline_dates(display, prefs, palette);
 
     if grid {
         let tokens = theme_tokens_for(theme);
@@ -287,7 +284,7 @@ fn doc_item(
                         .text_size(px(12.0))
                         .line_height(px(20.0))
                         .text_color(palette.text_muted)
-                        .child(doc.summary.clone()),
+                        .child(display.summary.clone()),
                 )
             })
             .when(!prefs.show_doc_preview, |card| card.child(div().flex_1()))
@@ -323,7 +320,7 @@ fn doc_item(
 #[allow(clippy::too_many_arguments)]
 fn build_quick_actions(
     doc: &DesktopDocMeta,
-    id: &str,
+    id: &SharedString,
     identity: u64,
     (writable, can_split, selecting, selected): (bool, bool, bool, bool),
     prefs: &DisplayPreference,
@@ -335,7 +332,6 @@ fn build_quick_actions(
     let mut actions = Vec::new();
 
     if prefs.quick_favorite {
-        let id_fav = id.to_owned();
         let star = div()
             .id(("DesktopExplorerFavorite", identity))
             .snapshot(
@@ -351,7 +347,7 @@ fn build_quick_actions(
             .when(writable, |star| {
                 star.cursor_pointer()
                     .hover(move |style| style.bg(palette.hover_overlay))
-                    .on_click(controls.doc_action(vec![id_fav], DocAction::Favorite))
+                    .on_click(controls.doc_one_action(id.clone(), DocAction::Favorite))
             })
             .child(
                 svg()
@@ -378,7 +374,6 @@ fn build_quick_actions(
     }
 
     if prefs.quick_split && can_split {
-        let id_split = id.to_owned();
         let btn = div()
             .id(("DesktopExplorerQuickSplit", identity))
             .snapshot(
@@ -393,7 +388,7 @@ fn build_quick_actions(
             .rounded(px(4.0))
             .cursor_pointer()
             .hover(move |style| style.bg(palette.hover_overlay))
-            .on_click(controls.doc_action(vec![id_split], DocAction::Split))
+            .on_click(controls.doc_one_action(id.clone(), DocAction::Split))
             .child(
                 svg()
                     .data(SPLIT_ICON_SVG)
@@ -404,7 +399,6 @@ fn build_quick_actions(
     }
 
     if prefs.quick_tab {
-        let id_tab = id.to_owned();
         let btn = div()
             .id(("DesktopExplorerQuickTab", identity))
             .snapshot(
@@ -419,7 +413,7 @@ fn build_quick_actions(
             .rounded(px(4.0))
             .cursor_pointer()
             .hover(move |style| style.bg(palette.hover_overlay))
-            .on_click(controls.doc_action(vec![id_tab], DocAction::NewTab))
+            .on_click(controls.doc_one_action(id.clone(), DocAction::NewTab))
             .child(
                 svg()
                     .data(icons::OPEN_IN_NEW.svg.as_bytes())
@@ -430,7 +424,6 @@ fn build_quick_actions(
     }
 
     if prefs.quick_trash && writable {
-        let id_trash = id.to_owned();
         let btn = div()
             .id(("DesktopExplorerQuickTrash", identity))
             .snapshot(
@@ -445,7 +438,7 @@ fn build_quick_actions(
             .rounded(px(4.0))
             .cursor_pointer()
             .hover(move |style| style.bg(palette.hover_overlay))
-            .on_click(controls.trash(vec![id_trash]))
+            .on_click(controls.trash_one(id.clone()))
             .child(
                 svg()
                     .data(TRASH_ICON_SVG)
@@ -458,7 +451,7 @@ fn build_quick_actions(
     if prefs.quick_select && writable && !selecting {
         let state = controls.state.clone();
         let focus = controls.focus.clone();
-        let id_sel = id.to_owned();
+        let id_sel = id.clone();
         let btn = div()
             .id(("DesktopExplorerQuickSelect", identity))
             .snapshot(
@@ -507,8 +500,7 @@ fn build_quick_actions(
                 .size(px(18.0))
                 .text_color(palette.text_secondary),
         );
-    let id = id.to_owned();
-    let more = controls.popup_button(more, super::Menu::Row(id), app);
+    let more = controls.popup_button(more, super::Menu::Row(id.clone()), app);
     actions.push(hover_only(more).into_any_element());
     actions
 }
@@ -517,8 +509,7 @@ fn render_display_badges(
     doc: &DesktopDocMeta,
     prefs: &DisplayPreference,
     props: &ExplorerPropertySnapshot,
-    views: &DocViews,
-    tag_color: &impl Fn(&str) -> u32,
+    tag_chips: &[(SharedString, u32)],
     t: &'static crate::i18n::WorkbenchStrings,
     palette: DesktopPalette,
 ) -> Option<Div> {
@@ -629,9 +620,9 @@ fn render_display_badges(
         }
     }
 
-    if prefs.has_property("system:tags") && !doc.tags.is_empty() {
-        for tag in &doc.tags {
-            wrap = wrap.child(tag_chip(views.tag_label(tag), tag_color(tag), palette));
+    if prefs.has_property("system:tags") {
+        for (label, color) in tag_chips {
+            wrap = wrap.child(tag_chip(label.clone(), *color, palette));
             count += 1;
         }
     }
@@ -639,10 +630,31 @@ fn render_display_badges(
     (count > 0).then_some(wrap)
 }
 
+fn tag_chip(tag: SharedString, color: u32, palette: DesktopPalette) -> Div {
+    let dot = ui::rgb(color & 0x00ff_ffff);
+    max_width(div(), ui::relative(1.0))
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .px(px(7.0))
+        .py(px(2.0))
+        .rounded(px(6.0))
+        .bg(palette.bg_pill)
+        .text_size(px(11.0))
+        .text_color(palette.text_secondary)
+        .child(
+            div()
+                .size(px(6.0))
+                .flex_shrink(0.0)
+                .rounded(px(3.0))
+                .bg(dot),
+        )
+        .child(div().truncate().child(tag))
+}
+
 fn render_inline_dates(
-    doc: &DesktopDocMeta,
+    display: &CachedRowDisplay,
     prefs: &DisplayPreference,
-    props: &ExplorerPropertySnapshot,
     palette: DesktopPalette,
 ) -> Option<Div> {
     let show_created = prefs.has_property("system:createdAt");
@@ -658,11 +670,15 @@ fn render_inline_dates(
         .text_size(px(12.0))
         .text_color(palette.text_muted);
     if show_created {
-        let created = props.created_at_ms.get(&doc.id).copied();
-        row = row.child(format!("Created {}", display_time(created)));
+        row = row.child(
+            display
+                .created_label
+                .clone()
+                .unwrap_or(SharedString::new_static("Created —")),
+        );
     }
     if show_updated {
-        row = row.child(display_time(Some(doc.updated_at_ms)));
+        row = row.child(display.updated_label.clone());
     }
     Some(row)
 }

@@ -22,7 +22,11 @@ mod save_filters;
 mod tests;
 mod text_field;
 
-use std::{rc::Rc, sync::Arc};
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    rc::Rc,
+    sync::Arc,
+};
 
 use affine_store::directory::DocMode;
 use ui::{
@@ -35,7 +39,6 @@ use cache::ExplorerOrderCache;
 pub(super) use confirm::{TrashPrompt, render_trash_prompt};
 use controls::{Controls, Destination, DocAction, ExplorerState, Menu, Popup, render_overview};
 use display_menu::{DisplayMenuState, render_display_menu};
-use grouping::ExplorerGroup;
 use header::{collection_actions, collection_header, new_doc_button, tag_breadcrumb};
 use menu::{render_menu, render_selection_bar};
 pub(super) use new_tab::open_in_new_tab;
@@ -49,7 +52,7 @@ use super::{
     journals::LocalZone,
     max_width, menu_button, normalize_timestamp, resolve_tag_color,
     scroll::{DocRowKey, RowStyle, doc_identity, virtual_scroll},
-    selection_icon, tag_chip, update_tag, vertical_scroll,
+    selection_icon, update_tag, vertical_scroll,
 };
 use crate::{
     DesktopFlexExt as _, DesktopPalette,
@@ -262,6 +265,7 @@ impl RenderOnce for DocsExplorer {
                     &today_date,
                     theme,
                     locale,
+                    &shell.state.display_language,
                 )
             })
         });
@@ -598,7 +602,7 @@ impl RenderOnce for DocsExplorer {
                 ));
         }
 
-        let scroll_key = format!("desktop.explorer.scroll.{}", self.pane_idx);
+        let scroll_key = ("desktop.explorer.scroll", self.pane_idx);
         root = if let Some(cached) = cached.filter(|cached| !cached.order_ids.is_empty()) {
             let render_controls = controls.clone();
             let selecting_rows = selecting && writable;
@@ -612,29 +616,36 @@ impl RenderOnce for DocsExplorer {
                     selecting: selecting_rows,
                 }
             };
-            let order_ids = cached.order_ids;
-            let groups = cached.groups;
-            let props = cached.props;
-            let prefs_for_rows = prefs.clone();
-            let state_key = controls.location.key(&format!(
-                "desktop.explorer.scroll.{}.{}.{}",
-                prefs_for_rows.row_layout_hash(),
+            let location = &controls.location;
+            let mut key = DefaultHasher::new();
+            (
+                &location.workspace,
+                location.pane,
+                location.tab,
+                std::mem::discriminant(&on_route),
+                match &on_route {
+                    DesktopRoute::Doc(id)
+                    | DesktopRoute::Collection(id)
+                    | DesktopRoute::Tag(id) => Some(id),
+                    _ => None,
+                },
+                prefs.row_layout_hash(),
                 grouped,
-                active_pinned_col.as_deref().unwrap_or_default()
-            ));
+                active_pinned_col.as_deref().unwrap_or_default(),
+            )
+                .hash(&mut key);
             root.child(virtual_scroll(
                 scroll_key,
-                state_key,
-                cached.row_keys,
+                ("desktop.explorer.scroll.layout", key.finish()),
+                Rc::clone(&cached.row_keys),
                 style,
                 move |key, app| {
                     doc_row(
                         key,
                         (grid, writable, can_split),
-                        &order_ids,
-                        &prefs_for_rows,
-                        &props,
-                        &groups,
+                        &cached,
+                        &prefs,
+                        t,
                         palette,
                         &render_controls,
                         app,

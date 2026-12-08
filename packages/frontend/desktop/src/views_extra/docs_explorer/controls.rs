@@ -5,7 +5,7 @@ use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 use affine_store::directory::DocMode;
 use ui::{
     App, ClickEvent, Div, Entity, FocusHandle, InteractiveElement, IntoElement as _, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, px, svg,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
 use ui_tokens::ThemeMode;
 
@@ -39,7 +39,7 @@ pub(super) enum Destination {
 
 #[derive(Clone, PartialEq)]
 pub(super) enum Menu {
-    Row(String),
+    Row(SharedString),
     Order,
     Filter,
     Display,
@@ -424,16 +424,24 @@ impl Controls {
         }
     }
 
-    pub(super) fn doc_action(
+    pub(super) fn doc_action<T: AsRef<str> + 'static, I: AsRef<[T]> + 'static>(
         &self,
-        ids: Vec<String>,
+        ids: I,
         action: DocAction,
-    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static + use<> {
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static + use<T, I> {
         let this = self.clone();
         move |_, _, app| {
             app.stop_propagation();
-            this.run(&ids, &action, app);
+            this.run(ids.as_ref(), &action, app);
         }
+    }
+
+    pub(super) fn doc_one_action(
+        &self,
+        id: SharedString,
+        action: DocAction,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static + use<> {
+        self.doc_action([id], action)
     }
 
     /// Gives `handler` the rows of `order` that are selected at the click, so a frame copies no
@@ -453,7 +461,7 @@ impl Controls {
 
     pub(super) fn view_info(
         &self,
-        id: String,
+        id: SharedString,
     ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
         let (state, shell) = (self.state.clone(), self.shell.clone());
         move |_, window, app| {
@@ -468,7 +476,7 @@ impl Controls {
         }
     }
 
-    pub(super) fn run(&self, ids: &[String], action: &DocAction, app: &mut App) {
+    fn run(&self, ids: &[impl AsRef<str>], action: &DocAction, app: &mut App) {
         self.shell.update(app, |shell, cx| {
             let Some(index) = self.location.pane_index(shell) else {
                 return;
@@ -476,6 +484,7 @@ impl Controls {
             shell.state.split.focus_pane(index);
             let mut completed = Vec::new();
             for id in ids {
+                let id = id.as_ref();
                 if shell
                     .state
                     .store
@@ -519,10 +528,10 @@ impl Controls {
         });
     }
 
-    pub(super) fn trash(
+    pub(super) fn trash<T: AsRef<str> + 'static, I: AsRef<[T]> + 'static>(
         &self,
-        ids: Vec<String>,
-    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static + use<> {
+        ids: I,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static + use<T, I> {
         let this = self.clone();
         move |_, window, app| {
             app.stop_propagation();
@@ -532,7 +541,10 @@ impl Controls {
             });
             TrashPrompt::open(
                 &this.prompt,
-                ids.clone(),
+                ids.as_ref()
+                    .iter()
+                    .map(|id| id.as_ref().to_owned())
+                    .collect(),
                 Some(this.focus.clone()),
                 window,
                 app,
@@ -540,11 +552,18 @@ impl Controls {
         }
     }
 
+    pub(super) fn trash_one(
+        &self,
+        id: SharedString,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static + use<> {
+        self.trash([id])
+    }
+
     /// A primary click on a row: toggles the row while selecting, enters selection on
     /// `Shift+Click`, opens a new tab on `Cmd/Ctrl+Click`, and opens the document otherwise.
     pub(super) fn row_click(
         &self,
-        id: String,
+        id: SharedString,
         order: Rc<Vec<String>>,
         writable: bool,
     ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
@@ -581,7 +600,7 @@ impl Controls {
     /// press opens the row menu.
     pub(super) fn row_aux_click(
         &self,
-        id: String,
+        id: SharedString,
     ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
         let this = self.clone();
         let menu = self.change({
