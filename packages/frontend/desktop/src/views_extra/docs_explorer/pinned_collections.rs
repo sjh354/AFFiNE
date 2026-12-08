@@ -16,24 +16,27 @@ pub(super) fn render_pinned_collections(
     app: &mut App,
 ) -> Stateful<Div> {
     let t = crate::i18n::workbench(&controls.shell.read(app).state.display_language);
-    let (pinned, active_id, collections) = controls.update_ws_prefs(app, |prefs, ws, store| {
+    // Copy only the pinned collections that still exist, in their pinned order.
+    let (pinned, active_id) = controls.update_ws_prefs(app, |prefs, ws, store| {
         let prefs = prefs.workspace_prefs(ws);
-        let collections: Vec<(String, String)> = store
-            .collections
+        let pinned: Vec<(String, String)> = prefs
+            .pinned_collections
             .iter()
-            .map(|col| (col.id.clone(), col.name.clone()))
+            .filter_map(|id| {
+                let col = store.collections.iter().find(|col| col.id == *id)?;
+                Some((id.clone(), col.name.clone()))
+            })
             .collect();
-        (
-            prefs.pinned_collections.clone(),
-            prefs.active_pinned_collection.clone(),
-            collections,
-        )
+        (pinned, prefs.active_pinned_collection.clone())
     });
 
     let all_active = active_id.is_none();
     let mut row = div()
         .id("desktop.explorer.pinned")
-        .snapshot("desktop.explorer.pinned", Some("desktop.workbench"))
+        .snapshot(
+            ui::snap_id!("desktop.explorer.pinned"),
+            Some("desktop.workbench"),
+        )
         .flex()
         .flex_wrap()
         .items_center()
@@ -44,7 +47,10 @@ pub(super) fn render_pinned_collections(
     row = row.child(
         div()
             .id("desktop.explorer.pinned.all")
-            .snapshot("desktop.explorer.pinned.all", Some("desktop.workbench"))
+            .snapshot(
+                ui::snap_id!("desktop.explorer.pinned.all"),
+                Some("desktop.workbench"),
+            )
             .min_w(px(46.0))
             .h(px(26.0))
             .px(px(8.0))
@@ -76,10 +82,7 @@ pub(super) fn render_pinned_collections(
     );
 
     // Pinned collection capsules
-    for col_id in &pinned {
-        let Some((_, name)) = collections.iter().find(|(id, _)| id == col_id) else {
-            continue;
-        };
+    for (col_id, name) in &pinned {
         let is_active = active_id.as_deref() == Some(col_id.as_str());
         let title = if name.trim().is_empty() {
             t.untitled.to_owned()
@@ -170,7 +173,10 @@ pub(super) fn render_pinned_collections(
     // `+` Add pinned collection button
     let add = div()
         .id("desktop.explorer.pinned.add")
-        .snapshot("desktop.explorer.pinned.add", Some("desktop.workbench"))
+        .snapshot(
+            ui::snap_id!("desktop.explorer.pinned.add"),
+            Some("desktop.workbench"),
+        )
         .track_focus(&controls.pinned_add_focus)
         .size(px(24.0))
         .rounded(px(4.0))
@@ -206,7 +212,10 @@ pub(super) fn render_pinned_collections(
         row = row.child(
             div()
                 .id("desktop.explorer.pinned.edit")
-                .snapshot("desktop.explorer.pinned.edit", Some("desktop.workbench"))
+                .snapshot(
+                    ui::snap_id!("desktop.explorer.pinned.edit"),
+                    Some("desktop.workbench"),
+                )
                 .size(px(24.0))
                 .rounded(px(4.0))
                 .flex()
@@ -241,20 +250,16 @@ pub(super) fn render_add_pinned_menu(
     app: &mut App,
 ) -> Stateful<Div> {
     let t = crate::i18n::workbench(&controls.shell.read(app).state.display_language);
-    let (collections, pinned) = controls.update_ws_prefs(app, |prefs, ws, store| {
-        let prefs = prefs.workspace_prefs(ws);
-        let collections: Vec<(String, String)> = store
+    let (unpinned, no_collections) = controls.update_ws_prefs(app, |prefs, ws, store| {
+        let pinned = &prefs.workspace_prefs(ws).pinned_collections;
+        let unpinned: Vec<(String, String)> = store
             .collections
             .iter()
+            .filter(|col| !pinned.contains(&col.id))
             .map(|col| (col.id.clone(), col.name.clone()))
             .collect();
-        let pinned = prefs.pinned_collections.clone();
-        (collections, pinned)
+        (unpinned, store.collections.is_empty())
     });
-    let unpinned: Vec<(String, String)> = collections
-        .into_iter()
-        .filter(|(id, _)| !pinned.iter().any(|p| p == id))
-        .collect();
 
     let mut list = div().flex().flex_col().gap(px(2.0)).p(px(4.0));
     let start = controls.clone();
@@ -263,7 +268,7 @@ pub(super) fn render_add_pinned_menu(
             div()
                 .id("desktop.explorer.pinned.filter")
                 .snapshot(
-                    "desktop.explorer.pinned.filter",
+                    ui::snap_id!("desktop.explorer.pinned.filter"),
                     Some("desktop.explorer.menu"),
                 )
                 .h(px(30.0))
@@ -296,7 +301,7 @@ pub(super) fn render_add_pinned_menu(
                 .py(px(6.0))
                 .text_size(px(13.0))
                 .text_color(palette.text_muted)
-                .child(if pinned.is_empty() {
+                .child(if no_collections {
                     t.no_collections
                 } else {
                     t.all
@@ -362,7 +367,7 @@ pub(super) fn render_add_pinned_menu(
                 div()
                     .id("desktop.explorer.pinned.new_collection")
                     .snapshot(
-                        "desktop.explorer.pinned.new_collection",
+                        ui::snap_id!("desktop.explorer.pinned.new_collection"),
                         Some("desktop.explorer.menu"),
                     )
                     .h(px(30.0))
@@ -406,7 +411,10 @@ pub(super) fn render_add_pinned_menu(
     let return_focus = controls.pinned_add_focus.clone();
     let mut menu = div()
         .id("desktop.explorer.menu")
-        .snapshot("desktop.explorer.menu", Some("desktop.workbench"))
+        .snapshot(
+            ui::snap_id!("desktop.explorer.menu"),
+            Some("desktop.workbench"),
+        )
         .track_focus(&controls.pinned_menu_focus)
         .on_key_down(move |event, window, app| {
             if event.keystroke.key == "escape" {

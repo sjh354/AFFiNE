@@ -22,7 +22,7 @@ mod save_filters;
 mod tests;
 mod text_field;
 
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
 use affine_store::directory::DocMode;
 use ui::{
@@ -33,14 +33,11 @@ use ui_tokens::FONT_SANS;
 
 use cache::ExplorerOrderCache;
 pub(super) use confirm::{TrashPrompt, render_trash_prompt};
-use controls::{
-    Controls, Destination, DocAction, ExplorerState, Menu, Popup, render_overview,
-    render_selection_bar,
-};
+use controls::{Controls, Destination, DocAction, ExplorerState, Menu, Popup, render_overview};
 use display_menu::{DisplayMenuState, render_display_menu};
 use grouping::ExplorerGroup;
 use header::{collection_actions, collection_header, new_doc_button, tag_breadcrumb};
-use menu::render_menu;
+use menu::{render_menu, render_selection_bar};
 pub(super) use new_tab::open_in_new_tab;
 use pinned_collections::{render_add_pinned_menu, render_pinned_collections};
 use popup_anchor::{MenuAnchor, MenuPlacement};
@@ -242,14 +239,9 @@ impl RenderOnce for DocsExplorer {
             );
         }
 
-        let (selecting, filter, collapsed_groups, selected_set) = {
+        let (selecting, filter) = {
             let st = controls.state.read(app);
-            (
-                st.selecting,
-                st.filter,
-                st.collapsed_groups.clone(),
-                st.selected.clone(),
-            )
+            (st.selecting, st.filter)
         };
 
         let cached = (!overview).then(|| {
@@ -264,20 +256,15 @@ impl RenderOnce for DocsExplorer {
                     order,
                     prefs.ascending,
                     prefs.group_by.clone(),
-                    &collapsed_groups,
+                    &st.collapsed_groups,
                     selecting && writable,
-                    &selected_set,
+                    &st.selected,
                     &today_date,
                     theme,
                     locale,
                 )
             })
         });
-        let selected = cached
-            .as_ref()
-            .filter(|_| selecting)
-            .map(|cached| cached.selected(&selected_set))
-            .unwrap_or_default();
 
         let escape = {
             let (state, keys) = (controls.state.clone(), controls.clone());
@@ -355,7 +342,10 @@ impl RenderOnce for DocsExplorer {
                 )
                 .child(
                     compact(button("desktop.explorer.grid", t.view_grid, palette, true))
-                        .snapshot("desktop.explorer.grid", Some("desktop.workbench"))
+                        .snapshot(
+                            ui::snap_id!("desktop.explorer.grid"),
+                            Some("desktop.workbench"),
+                        )
                         .bg(if grid {
                             palette.bg_pill
                         } else {
@@ -385,7 +375,10 @@ impl RenderOnce for DocsExplorer {
                             palette,
                             true,
                         ))
-                        .snapshot("desktop.explorer.sort", Some("desktop.workbench")),
+                        .snapshot(
+                            ui::snap_id!("desktop.explorer.sort"),
+                            Some("desktop.workbench"),
+                        ),
                         Menu::Order,
                         app,
                     ),
@@ -398,7 +391,10 @@ impl RenderOnce for DocsExplorer {
                             palette,
                             true,
                         ))
-                        .snapshot("desktop.explorer.display", Some("desktop.workbench")),
+                        .snapshot(
+                            ui::snap_id!("desktop.explorer.display"),
+                            Some("desktop.workbench"),
+                        ),
                         Menu::Display,
                         app,
                     ),
@@ -415,7 +411,10 @@ impl RenderOnce for DocsExplorer {
                             palette,
                             true,
                         ))
-                        .snapshot("desktop.explorer.filter", Some("desktop.workbench")),
+                        .snapshot(
+                            ui::snap_id!("desktop.explorer.filter"),
+                            Some("desktop.workbench"),
+                        ),
                         Menu::Filter,
                         app,
                     ),
@@ -432,7 +431,10 @@ impl RenderOnce for DocsExplorer {
                         palette,
                         writable,
                     ))
-                    .snapshot("desktop.explorer.select", Some("desktop.workbench"))
+                    .snapshot(
+                        ui::snap_id!("desktop.explorer.select"),
+                        Some("desktop.workbench"),
+                    )
                     .snapshot_text(select_label)
                     .when(writable, |button| {
                         button.on_click(controls.change(|state, _| {
@@ -522,7 +524,10 @@ impl RenderOnce for DocsExplorer {
                         palette,
                         (writable, can_split, favorite),
                         tags,
-                        selected.clone(),
+                        cached
+                            .as_ref()
+                            .map(|cached| Rc::clone(&cached.order_ids))
+                            .unwrap_or_default(),
                         (theme, MenuAnchor::available_height(viewport_size)),
                         app,
                     );
@@ -563,9 +568,8 @@ impl RenderOnce for DocsExplorer {
             && let Some(cached) = cached.as_ref()
         {
             root = root.child(render_selection_bar(
-                selected,
-                cached.order_ids.len(),
-                (*cached.order_ids).clone(),
+                cached.selected_count,
+                Rc::clone(&cached.order_ids),
                 &controls,
                 palette,
                 app,

@@ -1531,3 +1531,37 @@ mod explorer_interactions {
         }
     }
 }
+
+#[cfg(test)]
+mod pinned_bar {
+    use super::*;
+
+    #[test]
+    fn pinned_bar_keeps_pin_order_lists_unpinned_options_and_skips_deleted_collections() {
+        let shell = ExplorerShell::open(
+            1280,
+            800,
+            DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-03"),
+        );
+        shell.click("desktop.explorer.pinned.add");
+        shell.click("desktop.explorer.pinned.add_option.col-whiteboards");
+        shell.click("desktop.explorer.pinned.add");
+        assert!(!shell.contains("desktop.explorer.pinned.add_option.col-whiteboards"));
+        shell.click("desktop.explorer.pinned.add_option.col-rust-core");
+
+        let x = |id: &str| {
+            shell
+                .bounds(&format!("desktop.explorer.pinned.item.{id}"))
+                .x
+        };
+        assert!(x("col-whiteboards") < x("col-rust-core"));
+
+        shell.update(|view, _, cx| {
+            assert!(view.state.store.delete_collection("col-whiteboards"));
+            cx.notify();
+        });
+        shell.window.request_frame();
+        assert!(!shell.contains("desktop.explorer.pinned.item.col-whiteboards"));
+        assert!(shell.contains("desktop.explorer.pinned.item.col-rust-core"));
+    }
+}

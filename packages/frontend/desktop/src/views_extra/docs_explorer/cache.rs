@@ -1,6 +1,8 @@
 use std::{
-    cell::RefCell,
+    borrow::Borrow,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
+    ops::Deref,
     rc::Rc,
     sync::Arc,
 };
@@ -20,22 +22,89 @@ use crate::{
     i18n::Locale,
 };
 
+thread_local! {
+    static NEXT_REV: Cell<u64> = const { Cell::new(0) };
+}
+
+fn next_rev() -> u64 {
+    NEXT_REV.with(|next| {
+        let rev = next.get();
+        next.set(rev + 1);
+        rev
+    })
+}
+
+/// A shared set of strings with a revision. A clone shares the set, and a change copies the set
+/// only while a clone holds it. Each change takes a new revision from one counter, so two
+/// different contents never have the same revision, also after a drop puts a new set at the
+/// same address.
+#[derive(Clone)]
+pub(super) struct RevSet {
+    set: Rc<BTreeSet<String>>,
+    rev: u64,
+}
+
+impl Default for RevSet {
+    fn default() -> Self {
+        Self {
+            set: Rc::default(),
+            rev: next_rev(),
+        }
+    }
+}
+
+impl Deref for RevSet {
+    type Target = BTreeSet<String>;
+
+    fn deref(&self) -> &BTreeSet<String> {
+        &self.set
+    }
+}
+
+impl RevSet {
+    pub(super) fn rev(&self) -> u64 {
+        self.rev
+    }
+
+    pub(super) fn insert(&mut self, value: String) -> bool {
+        if self.set.contains(&value) {
+            return false;
+        }
+        self.rev = next_rev();
+        Rc::make_mut(&mut self.set).insert(value)
+    }
+
+    pub(super) fn remove<Q: Ord + ?Sized>(&mut self, value: &Q) -> bool
+    where
+        String: Borrow<Q>,
+    {
+        if !self.set.contains(value) {
+            return false;
+        }
+        self.rev = next_rev();
+        Rc::make_mut(&mut self.set).remove(value)
+    }
+
+    pub(super) fn clear(&mut self) {
+        if !self.set.is_empty() {
+            self.replace(BTreeSet::new());
+        }
+    }
+
+    pub(super) fn replace(&mut self, set: BTreeSet<String>) {
+        self.set = Rc::new(set);
+        self.rev = next_rev();
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct CachedExplorerOrder {
     pub(super) order_ids: Rc<Vec<String>>,
     pub(super) row_keys: Rc<Vec<DocRowKey>>,
     pub(super) groups: Rc<Vec<ExplorerGroup>>,
     pub(super) props: Rc<ExplorerPropertySnapshot>,
-}
-
-impl CachedExplorerOrder {
-    pub(super) fn selected(&self, active: &BTreeSet<String>) -> Vec<String> {
-        self.order_ids
-            .iter()
-            .filter(|id| active.contains(*id))
-            .cloned()
-            .collect()
-    }
+    /// The number of rows in `order_ids` that the selection holds. It is 0 when no selection runs.
+    pub(super) selected_count: usize,
 }
 
 pub(super) struct ExplorerOrderCache {
@@ -46,9 +115,10 @@ pub(super) struct ExplorerOrderCache {
     order: DocOrder,
     ascending: bool,
     group_by: Option<ExplorerGroupBy>,
-    collapsed: BTreeSet<String>,
-    selecting_grouped: bool,
-    selected_grouped: BTreeSet<String>,
+    collapsed_rev: Option<u64>,
+    selected_rev: Option<u64>,
+    /// The selection revision and the selected rows of `order_ids` that it counted.
+    selected_count: Option<(u64, usize)>,
     today_date: String,
     theme: ThemeMode,
     locale: Locale,
@@ -67,25 +137,18 @@ impl ExplorerOrderCache {
         order: DocOrder,
         ascending: bool,
         group_by: Option<ExplorerGroupBy>,
-        collapsed: &BTreeSet<String>,
+        collapsed: &RevSet,
         selecting: bool,
-        selected: &BTreeSet<String>,
+        selected: &RevSet,
         today_date: &str,
         theme: ThemeMode,
         locale: Locale,
     ) -> CachedExplorerOrder {
         let views = store.views();
         let selecting_grouped = group_by.is_some() && selecting;
-        let selected_grouped = if selecting_grouped {
-            selected.clone()
-        } else {
-            BTreeSet::new()
-        };
-        let collapsed_grouped = if group_by.is_some() {
-            collapsed.clone()
-        } else {
-            BTreeSet::new()
-        };
+        // Revisions key the cache, so a frame compares two integers and copies no set.
+        let selected_rev = selecting_grouped.then(|| selected.rev());
+        let collapsed_rev = group_by.is_some().then(|| collapsed.rev());
         let mut cached_props: Option<Rc<ExplorerPropertySnapshot>> = None;
         if let Some(cached) = slot.borrow_mut().as_mut()
             && Arc::ptr_eq(&cached.views, &views)
@@ -94,9 +157,8 @@ impl ExplorerOrderCache {
                 && cached.order == order
                 && cached.ascending == ascending
                 && cached.group_by == group_by
-                && cached.collapsed == collapsed_grouped
-                && cached.selecting_grouped == selecting_grouped
-                && cached.selected_grouped == selected_grouped
+                && cached.collapsed_rev == collapsed_rev
+                && cached.selected_rev == selected_rev
                 && cached.today_date == today_date
                 && cached.theme == theme
                 && cached.locale == locale
@@ -104,11 +166,13 @@ impl ExplorerOrderCache {
                     || cached.input_ids.as_ref() == input_ids.as_ref())
             {
                 cached.input_ids = input_ids;
+                let selected_count = cached.count_selected(selecting, selected);
                 return CachedExplorerOrder {
                     order_ids: Rc::clone(&cached.order_ids),
                     row_keys: Rc::clone(&cached.row_keys),
                     groups: Rc::clone(&cached.groups),
                     props: Rc::clone(&cached.props),
+                    selected_count,
                 };
             }
             cached_props = Some(Rc::clone(&cached.props));
@@ -132,8 +196,8 @@ impl ExplorerOrderCache {
                 &groups,
                 &docs_by_id,
                 &views,
-                &collapsed_grouped,
-                (selecting_grouped, &selected_grouped),
+                collapsed,
+                (selecting_grouped, &**selected),
             ));
             (groups, order_ids, row_keys)
         } else {
@@ -146,7 +210,7 @@ impl ExplorerOrderCache {
             (Rc::new(Vec::new()), order_ids, row_keys)
         };
 
-        *slot.borrow_mut() = Some(Self {
+        let mut fresh = Self {
             views,
             props: Rc::clone(&props),
             input_ids,
@@ -154,23 +218,45 @@ impl ExplorerOrderCache {
             order,
             ascending,
             group_by,
-            collapsed: collapsed_grouped,
-            selecting_grouped,
-            selected_grouped,
+            collapsed_rev,
+            selected_rev,
+            selected_count: None,
             today_date: today_date.to_owned(),
             theme,
             locale,
             order_ids: Rc::clone(&order_ids),
             row_keys: Rc::clone(&row_keys),
             groups: Rc::clone(&groups),
-        });
+        };
+        let selected_count = fresh.count_selected(selecting, selected);
+        *slot.borrow_mut() = Some(fresh);
 
         CachedExplorerOrder {
             order_ids,
             row_keys,
             groups,
             props,
+            selected_count,
         }
+    }
+
+    /// Counts the selected rows of `order_ids` once for each order and selection revision.
+    fn count_selected(&mut self, selecting: bool, selected: &RevSet) -> usize {
+        if !selecting {
+            return 0;
+        }
+        if let Some((rev, count)) = self.selected_count
+            && rev == selected.rev()
+        {
+            return count;
+        }
+        let count = self
+            .order_ids
+            .iter()
+            .filter(|id| selected.contains(*id))
+            .count();
+        self.selected_count = Some((selected.rev(), count));
+        count
     }
 }
 
@@ -202,7 +288,7 @@ mod tests {
         order: DocOrder,
         ascending: bool,
     ) -> CachedExplorerOrder {
-        let empty_set = BTreeSet::new();
+        let empty_set = RevSet::default();
         ExplorerOrderCache::resolve(
             slot,
             store,
@@ -363,6 +449,86 @@ mod tests {
         );
         assert!(!Rc::ptr_eq(&after_trash.order_ids, &subset.order_ids));
         assert_eq!(subset.order_ids.as_slice(), &[a, b]);
+    }
+
+    #[test]
+    fn selected_count_follows_selection_revisions_order_changes_and_reused_sets() {
+        let mut store = DesktopDocStore::seed_showcase("2026-12-03");
+        let a = store.create_doc("Alpha Note", DocMode::Page, None, 2_000_000_000_100);
+        let b = store.create_doc("Beta Board", DocMode::Edgeless, None, 2_000_000_000_200);
+        let slot = RefCell::new(None);
+        let collapsed = RevSet::default();
+        let count = |store: &mut DesktopDocStore,
+                     filter: Option<DocMode>,
+                     selecting: bool,
+                     selected: &RevSet| {
+            let ids = Arc::clone(&store.views().visible);
+            ExplorerOrderCache::resolve(
+                &slot,
+                store,
+                ids,
+                filter,
+                DocOrder::Updated,
+                false,
+                None,
+                &collapsed,
+                selecting,
+                selected,
+                "2026-12-03",
+                ThemeMode::Light,
+                Locale::En,
+            )
+            .selected_count
+        };
+        let cached_count = || slot.borrow().as_ref().expect("order cache").selected_count;
+
+        let mut selected = RevSet::default();
+        assert_eq!(count(&mut store, None, true, &selected), 0);
+        let empty_rev = selected.rev();
+        assert!(selected.insert(a.clone()));
+        let one_rev = selected.rev();
+        assert!(one_rev > empty_rev);
+        assert!(!selected.insert(a.clone()));
+        assert!(!selected.remove("missing"));
+        assert_eq!(selected.rev(), one_rev);
+        assert!(selected.insert(b.clone()));
+        assert_eq!(count(&mut store, None, true, &selected), 2);
+        assert_eq!(cached_count(), Some((selected.rev(), 2)));
+        assert_eq!(count(&mut store, None, false, &selected), 0);
+
+        // A filter change builds a new order and counts it again.
+        assert_eq!(
+            count(&mut store, Some(DocMode::Edgeless), true, &selected),
+            1
+        );
+        assert!(selected.remove(&b));
+        assert_eq!(
+            count(&mut store, Some(DocMode::Edgeless), true, &selected),
+            0
+        );
+
+        // A trashed document leaves the order and the count.
+        assert!(selected.insert(b.clone()));
+        assert!(store.trash_doc(&a, 2_000_000_000_300));
+        assert_eq!(count(&mut store, None, true, &selected), 1);
+
+        // A new set never takes the revision of a dropped one, also at the same address.
+        let dropped_rev = selected.rev();
+        drop(selected);
+        let mut reused = RevSet::default();
+        reused.replace(BTreeSet::from(["missing".to_owned()]));
+        assert_ne!(reused.rev(), dropped_rev);
+        assert_eq!(count(&mut store, None, true, &reused), 0);
+
+        // A change to a shared set copies it and leaves the clone as it was.
+        let shared = reused.clone();
+        assert!(reused.insert(b.clone()));
+        assert_ne!(shared.rev(), reused.rev());
+        assert!(!shared.contains(&b));
+        assert_eq!(count(&mut store, None, true, &reused), 1);
+        assert_eq!(count(&mut store, None, true, &shared), 0);
+        reused.clear();
+        assert_eq!(count(&mut store, None, true, &reused), 0);
     }
 
     #[test]

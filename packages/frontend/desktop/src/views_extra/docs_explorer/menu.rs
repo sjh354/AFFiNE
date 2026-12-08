@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use affine_store::directory::DocMode;
 use ui::{
     Div, ElementId, InteractiveElement, ParentElement, Pixels, SharedString, Stateful,
@@ -23,7 +25,7 @@ pub(super) fn render_menu(
     palette: DesktopPalette,
     (writable, can_split, favorite): (bool, bool, bool),
     tags: Vec<(String, String, u32)>,
-    selected: Vec<String>,
+    order_ids: Rc<Vec<String>>,
     (theme, max_height): (ThemeMode, Pixels),
     app: &ui::App,
 ) -> Stateful<Div> {
@@ -33,7 +35,10 @@ pub(super) fn render_menu(
     let state = controls.state.clone();
     let mut menu = div()
         .id("desktop.explorer.menu")
-        .snapshot("desktop.explorer.menu", Some("desktop.workbench"))
+        .snapshot(
+            ui::snap_id!("desktop.explorer.menu"),
+            Some("desktop.workbench"),
+        )
         .occlude()
         .flex()
         .flex_col()
@@ -291,7 +296,7 @@ pub(super) fn render_menu(
                         menu.child(
                             div()
                                 .snapshot(
-                                    "desktop.explorer.tag_switch.empty",
+                                    ui::snap_id!("desktop.explorer.tag_switch.empty"),
                                     Some("desktop.explorer.menu"),
                                 )
                                 .snapshot_text(crate::i18n::found_zero_results(locale))
@@ -387,7 +392,9 @@ pub(super) fn render_menu(
                             row.style().justify_content = Some(ui::JustifyContent::FlexStart);
                             row.w_full().when(writable, |button| {
                                 button.on_click(
-                                    controls.doc_action(selected.clone(), DocAction::Tag(tag)),
+                                    controls.with_selected(Rc::clone(&order_ids), move |c, ids| {
+                                        c.doc_action(ids, DocAction::Tag(tag.clone()))
+                                    }),
                                 )
                             })
                         })),
@@ -400,4 +407,78 @@ pub(super) fn render_menu(
         menu.style().overflow.y = Some(ui::Overflow::Scroll);
     }
     menu
+}
+
+pub(super) fn render_selection_bar(
+    selected_count: usize,
+    order_ids: Rc<Vec<String>>,
+    controls: &Controls,
+    palette: DesktopPalette,
+    app: &ui::App,
+) -> Div {
+    let (language, all_selected, any_selected) = (
+        &controls.shell.read(app).state.display_language,
+        !order_ids.is_empty() && order_ids.len() == selected_count,
+        selected_count > 0,
+    );
+    let (locale, t) = (
+        crate::i18n::Locale::parse(language),
+        crate::i18n::workbench(language),
+    );
+    let label = crate::i18n::n_selected(locale, selected_count);
+    let sel_all_label = if all_selected { t.clear } else { t.select_all };
+    let order = Rc::clone(&order_ids);
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            div()
+                .snapshot(
+                    ui::snap_id!("desktop.explorer.selected"),
+                    Some("desktop.workbench"),
+                )
+                .snapshot_text(label.clone())
+                .child(label),
+        )
+        .child(
+            button("desktop.explorer.select_all", sel_all_label, palette, true)
+                .snapshot(
+                    ui::snap_id!("desktop.explorer.select_all"),
+                    Some("desktop.workbench"),
+                )
+                .on_click(controls.change(move |state, _| {
+                    state.selected.replace(if all_selected {
+                        Default::default()
+                    } else {
+                        order.iter().cloned().collect()
+                    });
+                })),
+        )
+        .child(
+            super::menu_button("desktop.explorer.add_tag", t.add_tag, palette, any_selected)
+                .snapshot(
+                    ui::snap_id!("desktop.explorer.add_tag"),
+                    Some("desktop.workbench"),
+                )
+                .when(any_selected, |btn| {
+                    controls.popup_button(btn, Menu::Tag, app)
+                }),
+        )
+        .child(
+            button(
+                "desktop.explorer.trash",
+                t.move_to_trash,
+                palette,
+                any_selected,
+            )
+            .snapshot(
+                ui::snap_id!("desktop.explorer.trash"),
+                Some("desktop.workbench"),
+            )
+            .when(any_selected, |btn| {
+                btn.on_click(controls.with_selected(order_ids, |c, ids| c.trash(ids)))
+            }),
+        )
 }

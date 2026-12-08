@@ -5,12 +5,13 @@ use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 use affine_store::directory::DocMode;
 use ui::{
     App, ClickEvent, Div, Entity, FocusHandle, InteractiveElement, IntoElement as _, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px, svg,
+    StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
 use ui_tokens::ThemeMode;
 
 use super::{
-    ExplorerOrderCache, TrashPrompt, button,
+    ExplorerOrderCache, TrashPrompt,
+    cache::RevSet,
     display_menu::DisplayMenuState,
     empty,
     new_tab::open_in_new_tab,
@@ -57,10 +58,10 @@ pub(super) struct Popup {
 pub(super) struct ExplorerState {
     pub(super) filter: Option<DocMode>,
     pub(super) selecting: bool,
-    pub(super) selected: BTreeSet<String>,
+    pub(super) selected: RevSet,
     /// The row that the last selection click toggled. `Shift+Click` selects from it.
     pub(super) anchor: Option<String>,
-    pub(super) collapsed_groups: BTreeSet<String>,
+    pub(super) collapsed_groups: RevSet,
     pub(super) popup: Option<Popup>,
     pub(super) active_trigger_bounds: TriggerBounds,
     pub(super) order_cache: RefCell<Option<ExplorerOrderCache>>,
@@ -427,11 +428,26 @@ impl Controls {
         &self,
         ids: Vec<String>,
         action: DocAction,
-    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static + use<> {
         let this = self.clone();
         move |_, _, app| {
             app.stop_propagation();
             this.run(&ids, &action, app);
+        }
+    }
+
+    /// Gives `handler` the rows of `order` that are selected at the click, so a frame copies no
+    /// selection.
+    pub(super) fn with_selected<H: Fn(&ClickEvent, &mut Window, &mut App)>(
+        &self,
+        order: Rc<Vec<String>>,
+        handler: impl Fn(&Self, Vec<String>) -> H + 'static,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        let this = self.clone();
+        move |event, window, app| {
+            let selected = &this.state.read(app).selected;
+            let ids = order.iter().filter(|id| selected.contains(*id)).cloned();
+            handler(&this, ids.collect())(event, window, app);
         }
     }
 
@@ -506,7 +522,7 @@ impl Controls {
     pub(super) fn trash(
         &self,
         ids: Vec<String>,
-    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static + use<> {
         let this = self.clone();
         move |_, window, app| {
             app.stop_propagation();
@@ -699,69 +715,4 @@ pub(super) fn render_overview(
         );
     }
     content
-}
-
-pub(super) fn render_selection_bar(
-    selected: Vec<String>,
-    all_count: usize,
-    order_ids: Vec<String>,
-    controls: &Controls,
-    palette: DesktopPalette,
-    app: &App,
-) -> Div {
-    let (language, all_selected) = (
-        &controls.shell.read(app).state.display_language,
-        all_count > 0 && all_count == selected.len(),
-    );
-    let (locale, t) = (
-        crate::i18n::Locale::parse(language),
-        crate::i18n::workbench(language),
-    );
-    let shown: BTreeSet<String> = if all_selected {
-        BTreeSet::new()
-    } else {
-        order_ids.into_iter().collect()
-    };
-    let label = crate::i18n::n_selected(locale, selected.len());
-    let sel_all_label = if all_selected { t.clear } else { t.select_all };
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(8.0))
-        .child(
-            div()
-                .snapshot("desktop.explorer.selected", Some("desktop.workbench"))
-                .snapshot_text(label.clone())
-                .child(label),
-        )
-        .child(
-            button("desktop.explorer.select_all", sel_all_label, palette, true)
-                .snapshot("desktop.explorer.select_all", Some("desktop.workbench"))
-                .on_click(controls.change(move |state, _| state.selected = shown.clone())),
-        )
-        .child(
-            super::menu_button(
-                "desktop.explorer.add_tag",
-                t.add_tag,
-                palette,
-                !selected.is_empty(),
-            )
-            .snapshot("desktop.explorer.add_tag", Some("desktop.workbench"))
-            .when(!selected.is_empty(), |btn| {
-                controls.popup_button(btn, Menu::Tag, app)
-            }),
-        )
-        .child(
-            button(
-                "desktop.explorer.trash",
-                t.move_to_trash,
-                palette,
-                !selected.is_empty(),
-            )
-            .snapshot("desktop.explorer.trash", Some("desktop.workbench"))
-            .when(!selected.is_empty(), |btn| {
-                btn.on_click(controls.trash(selected.clone()))
-            }),
-        )
 }
