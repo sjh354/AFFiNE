@@ -5,6 +5,7 @@ mod brush_panel;
 mod camera;
 mod canvas;
 mod canvas_paint;
+pub mod defaults;
 mod element_toolbar;
 mod eraser;
 mod find;
@@ -30,7 +31,8 @@ mod snap_guides;
 mod toolbar;
 
 pub use brush_panel::{
-    BRUSH_WIDTH_TIERS, DEFAULT_BRUSH_COLOR, DEFAULT_HIGHLIGHTER_COLOR, HIGHLIGHTER_WIDTH_TIERS,
+    BRUSH_WIDTH_TIERS, DEFAULT_BRUSH_COLOR, HIGHLIGHTER_WIDTH_TIERS, active_pen_swatch,
+    pen_swatch_color,
 };
 pub use camera::{
     CAMERA_TRANSITION_MS, CameraTransition, EdgelessCamera, SHAPE_PICKER_MOTION_MS,
@@ -52,6 +54,7 @@ impl EdgelessCanvasState {
     }
 }
 pub use canvas_paint::{build_edgeless_layer, build_edgeless_layer_prepared, canvas_tool_cursor};
+pub use defaults::{EdgelessColor, EdgelessDefaults, EdgelessProps, EdgelessPropsKey};
 pub use element_toolbar::{
     AlignOp, BRUSH_LINE_WIDTHS, DEFAULT_HIGHLIGHTER_LINE_WIDTH, DEFAULT_PALETTES,
     EdgelessDocOpenMode, EdgelessElementAction, EdgelessElementToolbarHost, EdgelessMoreDocActions,

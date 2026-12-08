@@ -24,8 +24,8 @@ use crate::{
 };
 
 use super::{
-    AlignOp, EdgelessElementAction, EdgelessTool, ElementColorSlot, ElementSubMenu,
-    QuickConnectDirection, ShapePreset, find_surface_element,
+    AlignOp, EdgelessElementAction, EdgelessTool, EdgelessToolbarHost, ElementColorSlot,
+    ElementSubMenu, QuickConnectDirection, ShapePreset, find_surface_element,
 };
 
 pub(super) fn build_edgeless_toolbar_test_doc() -> DocState {
@@ -554,9 +554,8 @@ fn edgeless_brush_panel_quick_connect_mindmap_remote_and_note_slicer() {
         win.update(cx, |v, w, cx| {
             v.edgeless_set_selection(std::iter::empty(), cx);
             v.edgeless_select_tool(EdgelessTool::Brush, w, cx);
-            v.edgeless.authoring.brush_color = "--affine-palette-line-blue".into();
-            v.edgeless.authoring.brush_width = 8.0;
-            cx.notify();
+            v.edgeless_set_brush_color(false, "--affine-palette-line-blue".into(), w, cx);
+            v.edgeless_set_brush_width(false, 8.0, w, cx);
         })
     })
     .unwrap();

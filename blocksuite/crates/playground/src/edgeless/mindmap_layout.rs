@@ -284,7 +284,8 @@ pub(crate) fn measure_mindmap_child_width(label: &str, ts: &WindowTextSystem) ->
 }
 
 /// Add the default Mind Map root (`"Mind Map"`) and three level-1 `"Text"` child shapes
-/// with JS `0.27.5` `fontSize: 16`, `fontWeight: "500"`, `padding: [6, 22]` and non-truncating width.
+/// with JS `0.27.5` `fontSize: 16`, `fontWeight: "500"`, `padding: [6, 22]` and non-truncating width,
+/// laid out to the right of the root. Returns the four node frames in `node_ids` order.
 pub(crate) fn add_default_mindmap_shapes(
     page: &mut PageDocSession,
     surface_id: &str,
@@ -293,11 +294,11 @@ pub(crate) fn add_default_mindmap_shapes(
     child_w: f64,
     next_index: &mut impl FnMut() -> DocResult<String>,
     now: u64,
-) -> DocResult {
+) -> DocResult<[[f64; 4]; 4]> {
     let [root_id, c1_id, c2_id, c3_id] = node_ids;
     let child_x = x + 145.0 + 300.0;
     let child_y = |i: f64| center_y - 35.0 / 2.0 + (i - 1.0) * 50.0;
-    for (id, xywh, label, seed, is_child) in [
+    let nodes = [
         (
             root_id,
             [x, center_y - 25.0, 145.0, 50.0],
@@ -326,7 +327,8 @@ pub(crate) fn add_default_mindmap_shapes(
             19,
             true,
         ),
-    ] {
+    ];
+    for (id, xywh, label, seed, is_child) in nodes {
         let index = next_index()?;
         page.add_surface_element(
             surface_id,
@@ -368,5 +370,5 @@ pub(crate) fn add_default_mindmap_shapes(
             )?;
         }
     }
-    Ok(())
+    Ok(nodes.map(|(_, xywh, ..)| xywh))
 }

@@ -132,13 +132,21 @@ impl PlaygroundView {
         }
         let now_ms = self.now_ms(cx);
         if let EdgelessTool::Shape(s) = tool {
-            self.edgeless.authoring.last_shape_type = Some(s);
+            self.edgeless.authoring.props.record_shape(s);
             self.edgeless.authoring.shape_picker_open = true;
             self.edgeless_shape_picker_presence = Some(match self.edgeless_shape_picker_presence {
                 Some(p) => p.reopened(now_ms),
                 None => super::ShapePickerPresence::opening(now_ms),
             });
         } else {
+            if let EdgelessTool::Mindmap(style) = tool
+                && style != self.edgeless.authoring.props.resolved().mindmap.style
+            {
+                self.edgeless.authoring.props.record(
+                    super::EdgelessPropsKey::Mindmap,
+                    serde_json::json!({ "style": style as u8 }),
+                );
+            }
             self.edgeless.authoring.shape_picker_open = false;
             if open_link {
                 self.edgeless_shape_picker_presence = None;
@@ -563,12 +571,12 @@ impl PlaygroundView {
             }
             "c" if plain_no_shift => {
                 if self.edgeless.authoring.tool == EdgelessTool::Connector {
-                    self.edgeless.authoring.connector_mode =
-                        match self.edgeless.authoring.connector_mode {
-                            ConnectorMode::Curve => ConnectorMode::Orthogonal,
-                            ConnectorMode::Orthogonal => ConnectorMode::Straight,
-                            ConnectorMode::Straight => ConnectorMode::Curve,
-                        };
+                    let props = &mut self.edgeless.authoring.props;
+                    props.record_connector_mode(match props.connector_mode() {
+                        ConnectorMode::Curve => ConnectorMode::Orthogonal,
+                        ConnectorMode::Orthogonal => ConnectorMode::Straight,
+                        ConnectorMode::Straight => ConnectorMode::Curve,
+                    });
                     cx.notify();
                 } else {
                     self.edgeless_select_tool(EdgelessTool::Connector, window, cx);
@@ -3011,15 +3019,18 @@ mod tests {
                 );
                 // C enters Connector (Curve), subsequent C cycles Orthogonal -> Straight -> Curve.
                 assert!(view.edgeless_key_down(&mk_key("c", ui::Modifiers::default()), window, cx));
-                assert_eq!(view.edgeless.authoring.connector_mode, ConnectorMode::Curve);
+                assert_eq!(
+                    view.edgeless.authoring.props.connector_mode(),
+                    ConnectorMode::Curve
+                );
                 assert!(view.edgeless_key_down(&mk_key("c", ui::Modifiers::default()), window, cx));
                 assert_eq!(
-                    view.edgeless.authoring.connector_mode,
+                    view.edgeless.authoring.props.connector_mode(),
                     ConnectorMode::Orthogonal
                 );
                 assert!(view.edgeless_key_down(&mk_key("c", ui::Modifiers::default()), window, cx));
                 assert_eq!(
-                    view.edgeless.authoring.connector_mode,
+                    view.edgeless.authoring.props.connector_mode(),
                     ConnectorMode::Straight
                 );
             })

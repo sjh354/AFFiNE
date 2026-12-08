@@ -17,6 +17,7 @@ mod connector_edit;
 mod copy_as_image;
 pub(crate) use copy_as_image::render_edgeless_capture;
 mod copy_cut;
+mod creation_style;
 #[cfg(test)]
 mod edgeless_canvas_media_tests;
 #[cfg(test)]
@@ -98,6 +99,10 @@ impl EdgelessToolbarHost for crate::PlaygroundView {
         self.edgeless.authoring.active_shape_type()
     }
 
+    fn edgeless_mindmap_style(&self) -> blocksuite_playground_doc::read::MindmapStyle {
+        self.edgeless.authoring.props.resolved().mindmap.style
+    }
+
     fn edgeless_toggle_shape_picker(
         &mut self,
         window: &mut ui::Window,
@@ -126,11 +131,11 @@ impl EdgelessToolbarHost for crate::PlaygroundView {
         _window: &mut ui::Window,
         cx: &mut ui::Context<Self>,
     ) {
-        if highlighter {
-            self.edgeless.authoring.highlighter_color = color;
-        } else {
-            self.edgeless.authoring.brush_color = color;
-        }
+        let color = pen_swatch_color(&color, highlighter);
+        self.edgeless
+            .authoring
+            .props
+            .record_pen(highlighter, serde_json::json!({ "color": color }));
         cx.notify();
     }
 
@@ -141,11 +146,10 @@ impl EdgelessToolbarHost for crate::PlaygroundView {
         _window: &mut ui::Window,
         cx: &mut ui::Context<Self>,
     ) {
-        if highlighter {
-            self.edgeless.authoring.highlighter_width = width;
-        } else {
-            self.edgeless.authoring.brush_width = width;
-        }
+        self.edgeless
+            .authoring
+            .props
+            .record_pen(highlighter, serde_json::json!({ "lineWidth": width }));
         cx.notify();
     }
 }
@@ -272,16 +276,26 @@ impl crate::PlaygroundView {
         };
         let text_id_clone = text_id.clone();
         let para_id_clone = para_id.clone();
+        let defaults = self.edgeless.authoring.props.resolved().clone();
         let commit = self.page_mut().ok().and_then(|page| {
-            page.add_edgeless_text(
-                None,
-                &text_id_clone,
-                &para_id_clone,
-                &next_idx,
-                [wx as f64, wy as f64, 160.0, 26.0],
-                "",
-                now_ms,
-            )
+            page.structural_edit(now_ms, move |page| {
+                page.add_edgeless_text(
+                    None,
+                    &text_id_clone,
+                    &para_id_clone,
+                    &next_idx,
+                    [wx as f64, wy as f64, 160.0, 26.0],
+                    "",
+                    now_ms,
+                )?;
+                creation_style::style_block(
+                    page,
+                    &defaults,
+                    EdgelessPropsKey::EdgelessText,
+                    &text_id_clone,
+                    now_ms,
+                )
+            })
             .ok()
             .flatten()
         });

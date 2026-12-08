@@ -178,10 +178,8 @@ impl PlaygroundView {
                 })
             });
             let is_hl = self.edgeless.authoring.tool == super::EdgelessTool::Highlighter;
-            let brush_style = (
-                self.edgeless.authoring.active_stroke_color(is_hl),
-                self.edgeless.authoring.active_stroke_width(is_hl),
-            );
+            let (pen_color, pen_width) = self.edgeless.authoring.props.pen(is_hl);
+            let brush_style = (super::active_pen_swatch(is_hl, pen_color), pen_width);
             let creation = super::build_edgeless_toolbar(
                 self.edgeless.authoring.tool,
                 picker_state,

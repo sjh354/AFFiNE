@@ -4,12 +4,12 @@
 
 use blocksuite_playground_doc::read::{ColorValue, EndpointStyle, NoteDisplayMode, StrokeStyle};
 use ui::{AnyElement, Context, Pixels, Size, Window};
-use y_octo::{AHashMap, Any, SessionValue};
+use y_octo::{Any, SessionValue};
 
 use crate::{
     PlaygroundView,
     block_flow::{FlowRect, FormFactor},
-    theme::{Palette, PlaygroundTheme},
+    theme::Palette,
 };
 
 use super::{
@@ -33,35 +33,6 @@ fn stroke_style_wire(style: StrokeStyle) -> &'static str {
         StrokeStyle::Solid => "solid",
         StrokeStyle::Dash => "dash",
         StrokeStyle::None => "none",
-    }
-}
-
-pub(super) fn stroke_token_to_wire_any(token: &str) -> Any {
-    if token == super::DEFAULT_BRUSH_COLOR || token == "--affine-palette-line-black" {
-        let to_hex = |theme: PlaygroundTheme| -> String {
-            let hsla = theme
-                .css_color("--affine-v2-edgeless-palette-black")
-                .unwrap_or_else(|| {
-                    if theme == PlaygroundTheme::Dark {
-                        ui::rgb(0xFFFFFF).into()
-                    } else {
-                        ui::rgb(0x000000).into()
-                    }
-                });
-            crate::block_flow::hsla_to_css_hex(hsla)
-        };
-        let mut map = AHashMap::default();
-        map.insert(
-            "dark".to_string(),
-            Any::String(to_hex(PlaygroundTheme::Dark)),
-        );
-        map.insert(
-            "light".to_string(),
-            Any::String(to_hex(PlaygroundTheme::Light)),
-        );
-        Any::Object(Box::new(map))
-    } else {
-        Any::String(token.to_string())
     }
 }
 
@@ -233,8 +204,19 @@ impl PlaygroundView {
     }
 
     /// Apply one floating `Element Toolbar` action across the current Edgeless selection
-    /// in a single atomic, undoable `structural_edit` transaction.
+    /// in a single atomic, undoable `structural_edit` transaction, and remember the style
+    /// properties it changed for new elements of the same kind in this session.
     pub fn apply_edgeless_element_action(
+        &mut self,
+        action: EdgelessElementAction,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.snapshot.clone();
+        self.run_edgeless_element_action(action, cx);
+        self.record_edgeless_style_edit(before.as_deref());
+    }
+
+    fn run_edgeless_element_action(
         &mut self,
         action: EdgelessElementAction,
         cx: &mut Context<Self>,

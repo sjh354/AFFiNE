@@ -19,6 +19,7 @@ pub use comments::CommentSelection;
 mod database_authoring;
 mod doc_panel;
 pub mod edgeless;
+pub use edgeless::EdgelessDefaults;
 mod edgeless_find;
 mod full_doc_capture;
 mod host_actions;

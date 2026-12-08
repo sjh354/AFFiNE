@@ -17,8 +17,10 @@ use crate::{
 };
 
 use super::{
-    EdgelessGesture, EdgelessInlineEdit, EdgelessTool, HandleKind, NOTE_MIN_WIDTH, SpatialItemKind,
-    WorldRect, compute_frame_membership_updates, constrain_shift_drag, constrain_shift_square,
+    EdgelessGesture, EdgelessInlineEdit, EdgelessPropsKey, EdgelessTool, HandleKind,
+    NOTE_MIN_WIDTH, SpatialItemKind, WorldRect, compute_frame_membership_updates,
+    constrain_shift_drag, constrain_shift_square,
+    creation_style::{style_block, style_surface_element},
     mindmap_ops::{eligible_mindmap_drag_nodes, page_group_parents},
     next_index_after, next_spatial_index, normalized_rect, resized_rect_constrained,
     rotated_bounds,
@@ -393,6 +395,7 @@ impl PlaygroundView {
                 let id_opt = cid.map(|c| self.edgeless.authoring.next_id("shape", c));
                 if let Some(elem_id) = id_opt {
                     let elem_id_clone = elem_id.clone();
+                    let defaults = self.edgeless.authoring.props.resolved().clone();
                     let commit = self.page_mut().ok().and_then(|page| {
                         page.structural_edit(now_ms, move |page| {
                             let surface_id = page.ensure_surface_block(now_ms)?;
@@ -411,7 +414,14 @@ impl PlaygroundView {
                                 },
                                 now_ms,
                             )?;
-                            Ok(())
+                            style_surface_element(
+                                page,
+                                &defaults,
+                                EdgelessPropsKey::Shape(shape_type),
+                                &[],
+                                (&surface_id, &elem_id_clone),
+                                now_ms,
+                            )
                         })
                         .ok()
                         .flatten()
@@ -478,18 +488,28 @@ impl PlaygroundView {
                 let id_opt = cid.map(|c| self.edgeless.authoring.next_id("frame", c));
                 if let Some(frame_id) = id_opt {
                     let frame_id_clone = frame_id.clone();
+                    let defaults = self.edgeless.authoring.props.resolved().clone();
                     let commit = self.page_mut().ok().and_then(|page| {
-                        let enclosed_refs: Vec<&str> =
-                            enclosed.iter().map(String::as_str).collect();
-                        page.add_frame_with_children(
-                            None,
-                            &frame_id_clone,
-                            "Frame",
-                            &next_idx,
-                            [r.x as f64, r.y as f64, r.w as f64, r.h as f64],
-                            &enclosed_refs,
-                            now_ms,
-                        )
+                        page.structural_edit(now_ms, move |page| {
+                            let enclosed_refs: Vec<&str> =
+                                enclosed.iter().map(String::as_str).collect();
+                            page.add_frame_with_children(
+                                None,
+                                &frame_id_clone,
+                                "Frame",
+                                &next_idx,
+                                [r.x as f64, r.y as f64, r.w as f64, r.h as f64],
+                                &enclosed_refs,
+                                now_ms,
+                            )?;
+                            style_block(
+                                page,
+                                &defaults,
+                                EdgelessPropsKey::Frame,
+                                &frame_id_clone,
+                                now_ms,
+                            )
+                        })
                         .ok()
                         .flatten()
                     });
@@ -535,16 +555,26 @@ impl PlaygroundView {
                 if let (Some(root_id), Some((note_id, para_id))) = (root_id, ids) {
                     let note_id_clone = note_id.clone();
                     let para_id_clone = para_id.clone();
+                    let defaults = self.edgeless.authoring.props.resolved().clone();
                     let commit = self.page_mut().ok().and_then(|page| {
-                        page.add_edgeless_note(
-                            &root_id,
-                            &note_id_clone,
-                            &para_id_clone,
-                            &next_idx,
-                            [r.x as f64, r.y as f64, r.w as f64, r.h as f64],
-                            "",
-                            now_ms,
-                        )
+                        page.structural_edit(now_ms, move |page| {
+                            page.add_edgeless_note(
+                                &root_id,
+                                &note_id_clone,
+                                &para_id_clone,
+                                &next_idx,
+                                [r.x as f64, r.y as f64, r.w as f64, r.h as f64],
+                                "",
+                                now_ms,
+                            )?;
+                            style_block(
+                                page,
+                                &defaults,
+                                EdgelessPropsKey::Note,
+                                &note_id_clone,
+                                now_ms,
+                            )
+                        })
                         .ok()
                         .flatten()
                     });
@@ -651,12 +681,8 @@ impl PlaygroundView {
                     max_x = max_x.max(x);
                     max_y = max_y.max(y);
                 }
-                let line_width = self.edgeless.authoring.active_stroke_width(highlighter);
-                let stroke_color = self
-                    .edgeless
-                    .authoring
-                    .active_stroke_color(highlighter)
-                    .to_string();
+                let defaults = self.edgeless.authoring.props.resolved().clone();
+                let (_, line_width) = self.edgeless.authoring.props.pen(highlighter);
                 let half = line_width * 0.5;
                 let bx = min_x - half;
                 let by = min_y - half;
@@ -704,23 +730,19 @@ impl PlaygroundView {
                                 spec.clone(),
                                 now_ms,
                             )?;
-                            page.set_surface_element_field(
-                                &surface_id,
-                                &stroke_id_clone,
-                                "color",
-                                SessionValue::Any(
-                                    super::element_toolbar::stroke_token_to_wire_any(&stroke_color),
-                                ),
+                            let key = if highlighter {
+                                EdgelessPropsKey::Highlighter
+                            } else {
+                                EdgelessPropsKey::Brush
+                            };
+                            style_surface_element(
+                                page,
+                                &defaults,
+                                key,
+                                &[],
+                                (&surface_id, &stroke_id_clone),
                                 now_ms,
-                            )?;
-                            page.set_surface_element_field(
-                                &surface_id,
-                                &stroke_id_clone,
-                                "lineWidth",
-                                SessionValue::Any(Any::Float64(line_width.into())),
-                                now_ms,
-                            )?;
-                            Ok(())
+                            )
                         })
                         .ok()
                         .flatten()

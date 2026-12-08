@@ -13,7 +13,10 @@ use crate::{
     theme::ThemeMode,
 };
 
-use super::{EdgelessGesture, EdgelessTool, HandleKind, SpatialItemKind, find_surface_element};
+use super::{
+    EdgelessGesture, EdgelessPropsKey, EdgelessTool, HandleKind, SpatialItemKind,
+    find_surface_element,
+};
 
 /// Sample the routed connector polyline at `distance` (`0.0..=1.0`), matching
 /// `surface::paint`'s `route.point_at_distance(mode, distance)`.
@@ -197,6 +200,7 @@ impl PlaygroundView {
                 (Some(id), port) => ConnectorEndpointSpec::element(id, port),
                 _ => ConnectorEndpointSpec::point(dst.0 as f64, dst.1 as f64),
             };
+            let defaults = self.edgeless.authoring.props.resolved().clone();
             let commit = self.page_mut().ok().and_then(|page| {
                 page.structural_edit(now_ms, move |page| {
                     let surface_id = page.ensure_surface_block(now_ms)?;
@@ -214,7 +218,14 @@ impl PlaygroundView {
                         },
                         now_ms,
                     )?;
-                    Ok(())
+                    super::creation_style::style_surface_element(
+                        page,
+                        &defaults,
+                        EdgelessPropsKey::Connector,
+                        &["mode"],
+                        (&surface_id, &conn_id_clone),
+                        now_ms,
+                    )
                 })
                 .ok()
                 .flatten()

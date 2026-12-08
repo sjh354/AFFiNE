@@ -626,7 +626,7 @@ pub fn build_edgeless_authoring_overlay(
         }) if *dragged => {
             let end_w = target_world.unwrap_or(*current_world);
             elements.push(build_connector_preview(
-                authoring.connector_mode,
+                authoring.props.connector_mode(),
                 Some(source_id.as_str()),
                 Some(direction.source_port()),
                 *source_world,
@@ -652,16 +652,11 @@ pub fn build_edgeless_authoring_overlay(
                     camera.world_to_screen(point(px(wx as f32), px(wy as f32)), vp_origin)
                 })
                 .collect();
-            let stroke_w = authoring.active_stroke_width(*highlighter) as f32;
-            let width = (stroke_w * camera.zoom).max(if *highlighter { 4.0 } else { 2.0 });
-            let base_color = theme
-                .css_color(authoring.active_stroke_color(*highlighter))
+            let (pen_color, stroke_w) = authoring.props.pen(*highlighter);
+            let width = (stroke_w as f32 * camera.zoom).max(if *highlighter { 4.0 } else { 2.0 });
+            let color = theme
+                .resolve_color_value(&pen_color.to_color_value())
                 .unwrap_or(palette.text_primary);
-            let color = if *highlighter {
-                base_color.opacity(0.42)
-            } else {
-                base_color
-            };
             elements.push(
                 canvas(
                     |_, _, _| (),

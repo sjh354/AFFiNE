@@ -1,0 +1,98 @@
+//! Wire encodings of numeric enums and the comparison of wire JSON values.
+
+use serde_json::Value;
+
+/// Serde adapters that keep a numeric BlockSuite enum as the read side's enum. Integer and
+/// float wire numbers both decode; any other value fails, so a lenient patch keeps the
+/// previous value.
+macro_rules! numeric_enum {
+    ($module:ident, $ty:ty, $($wire:literal => $variant:expr),+ $(,)?) => {
+        pub(super) mod $module {
+            use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+            pub fn serialize<S: Serializer>(value: &$ty, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_u8(*value as u8)
+            }
+
+            pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<$ty, D::Error> {
+                let raw = f64::deserialize(deserializer)?;
+                $(if raw == $wire as f64 {
+                    return Ok($variant);
+                })+
+                Err(D::Error::custom(format!("unknown value {raw}")))
+            }
+        }
+    };
+}
+
+numeric_enum!(
+    connector_mode,
+    blocksuite_playground_doc::read::ConnectorMode,
+    0 => blocksuite_playground_doc::read::ConnectorMode::Straight,
+    1 => blocksuite_playground_doc::read::ConnectorMode::Orthogonal,
+    2 => blocksuite_playground_doc::read::ConnectorMode::Curve,
+);
+numeric_enum!(
+    mindmap_layout,
+    blocksuite_playground_doc::read::MindmapLayoutType,
+    0 => blocksuite_playground_doc::read::MindmapLayoutType::Right,
+    1 => blocksuite_playground_doc::read::MindmapLayoutType::Left,
+    2 => blocksuite_playground_doc::read::MindmapLayoutType::Balance,
+);
+numeric_enum!(
+    mindmap_style,
+    blocksuite_playground_doc::read::MindmapStyle,
+    1 => blocksuite_playground_doc::read::MindmapStyle::One,
+    2 => blocksuite_playground_doc::read::MindmapStyle::Two,
+    3 => blocksuite_playground_doc::read::MindmapStyle::Three,
+    4 => blocksuite_playground_doc::read::MindmapStyle::Four,
+);
+
+/// Whether `value` is a whole BlockSuite `Color` object (`{ dark, light }` or `{ normal }`),
+/// which merges and compares as one leaf.
+pub(super) fn is_color_object(value: &Value) -> bool {
+    value.as_object().is_some_and(|map| {
+        (map.contains_key("dark") && map.contains_key("light")) || map.contains_key("normal")
+    })
+}
+
+/// Equal as wire values: numbers compare by value, so `2` equals `2.0`.
+pub(super) fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, v)| y.get(k).is_some_and(|other| same(v, other)))
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(v, other)| same(v, other))
+        }
+        _ => a == b,
+    }
+}
+
+/// Collect the leaves of `value` that differ from `base`. With `nested`, plain objects are
+/// compared field by field; otherwise each top-level value is one leaf. A `null` leaf is an
+/// unset optional field and is never written.
+pub(super) fn diff(
+    value: &Value,
+    base: &Value,
+    nested: bool,
+    path: &mut Vec<String>,
+    out: &mut Vec<(Vec<String>, Value)>,
+) {
+    let Some(map) = value.as_object() else {
+        return;
+    };
+    for (key, leaf) in map {
+        let base_leaf = base.get(key).unwrap_or(&Value::Null);
+        path.push(key.clone());
+        if nested && leaf.is_object() && !is_color_object(leaf) {
+            diff(leaf, base_leaf, nested, path, out);
+        } else if !leaf.is_null() && !same(leaf, base_leaf) {
+            out.push((path.clone(), leaf.clone()));
+        }
+        path.pop();
+    }
+}

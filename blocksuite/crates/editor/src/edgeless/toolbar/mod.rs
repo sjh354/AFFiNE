@@ -75,6 +75,8 @@ pub trait EdgelessToolbarHost: 'static + Sized {
     fn edgeless_present_icon() -> &'static [u8];
     fn edgeless_active_tool(&self) -> EdgelessTool;
     fn edgeless_active_shape_type(&self) -> ShapePreset;
+    /// Style the mind map tool starts with.
+    fn edgeless_mindmap_style(&self) -> MindmapStyle;
     fn edgeless_toggle_shape_picker(&mut self, window: &mut Window, cx: &mut Context<Self>);
     fn edgeless_select_tool(
         &mut self,
@@ -359,7 +361,7 @@ pub fn build_edgeless_toolbar<V: EdgelessToolbarHost>(
                         }
                         EdgelessTool::Mindmap(_) => match this.edgeless_active_tool() {
                             EdgelessTool::Mindmap(_) => EdgelessTool::Select,
-                            _ => EdgelessTool::Mindmap(MindmapStyle::One),
+                            _ => EdgelessTool::Mindmap(this.edgeless_mindmap_style()),
                         },
                         other => other,
                     };
@@ -676,6 +678,10 @@ mod tests {
 
         fn edgeless_active_shape_type(&self) -> ShapePreset {
             ShapePreset::Rect
+        }
+
+        fn edgeless_mindmap_style(&self) -> MindmapStyle {
+            MindmapStyle::One
         }
 
         fn edgeless_toggle_shape_picker(&mut self, _: &mut Window, _: &mut Context<Self>) {}

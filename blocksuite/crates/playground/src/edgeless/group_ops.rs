@@ -165,17 +165,27 @@ impl PlaygroundView {
         let frame_id = self.edgeless.authoring.next_id("frame", cid);
         let now_ms = self.now_ms(cx) as u64;
         let frame_id_clone = frame_id.clone();
+        let defaults = self.edgeless.authoring.props.resolved().clone();
         let commit = self.page_mut().ok().and_then(|page| {
-            let child_refs: Vec<&str> = children.iter().map(String::as_str).collect();
-            page.add_frame_with_children(
-                None,
-                &frame_id_clone,
-                "Frame",
-                &next_idx,
-                frame_xywh,
-                &child_refs,
-                now_ms,
-            )
+            page.structural_edit(now_ms, move |page| {
+                let child_refs: Vec<&str> = children.iter().map(String::as_str).collect();
+                page.add_frame_with_children(
+                    None,
+                    &frame_id_clone,
+                    "Frame",
+                    &next_idx,
+                    frame_xywh,
+                    &child_refs,
+                    now_ms,
+                )?;
+                super::creation_style::style_block(
+                    page,
+                    &defaults,
+                    super::EdgelessPropsKey::Frame,
+                    &frame_id_clone,
+                    now_ms,
+                )
+            })
             .ok()
             .flatten()
         });

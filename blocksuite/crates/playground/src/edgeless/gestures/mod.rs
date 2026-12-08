@@ -1,5 +1,7 @@
 //! Pointer down/move gesture state machine for Edgeless selection, drag, resize, rotate, and tool creation.
 
+#[cfg(test)]
+mod defaults_tests;
 mod keys;
 #[cfg(test)]
 mod link_picker_tests;
@@ -16,7 +18,9 @@ use ui::{Context, MouseDownEvent, Window};
 
 use crate::PlaygroundView;
 
-use super::mindmap_layout::{add_default_mindmap_shapes, measure_mindmap_child_width};
+use super::mindmap_layout::{
+    add_default_mindmap_shapes, compute_relayout_xywh, measure_mindmap_child_width,
+};
 use super::{
     ArrowKey, DragItemInitial, ERASER_TRAIL_POINTS, EdgelessGesture, EdgelessLinkPickerHost,
     EdgelessTool, HandleKind, LINK_PICKER_LIMIT, LinkPicker, NOTE_CARD_PADDING, SpatialItemInfo,
@@ -405,7 +409,7 @@ impl PlaygroundView {
                     None => (None, None, (wx, wy)),
                 };
                 self.edgeless.authoring.gesture = Some(EdgelessGesture::CreateConnector {
-                    mode: self.edgeless.authoring.connector_mode,
+                    mode: self.edgeless.authoring.props.connector_mode(),
                     source_id,
                     source_port,
                     source_world,

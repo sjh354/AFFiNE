@@ -5,12 +5,11 @@ use std::{
     rc::Rc,
 };
 
-use blocksuite_playground_doc::read::ConnectorMode;
 use ui::{CursorStyle, Pixels, Point, point, px};
 
 use super::{
-    EdgelessCamera, EdgelessGesture, EdgelessInlineEdit, EdgelessLabelEditor, EdgelessTool,
-    LiveGeomOverride, ResizeMode, ShapePreset, WorldRect, constrain_shift_drag,
+    EdgelessCamera, EdgelessGesture, EdgelessInlineEdit, EdgelessLabelEditor, EdgelessProps,
+    EdgelessTool, LiveGeomOverride, ResizeMode, ShapePreset, WorldRect, constrain_shift_drag,
     distance_to_polyline, edgeless_handle_cursor, point_in_rotated_rect, resized_rect_constrained,
     rotate_point_around, snap_connector_port_on_items,
 };
@@ -102,13 +101,9 @@ pub struct SpatialItemInfo {
 pub struct EdgelessAuthoringState {
     pub element_panel_anchor: Option<(super::EdgelessCamera, BTreeSet<String>)>,
     pub tool: EdgelessTool,
-    pub last_shape_type: Option<ShapePreset>,
-    pub connector_mode: ConnectorMode,
+    /// Default properties of new elements: this session's recent ones over the settings.
+    pub props: EdgelessProps,
     pub shape_picker_open: bool,
-    pub brush_color: String,
-    pub brush_width: f64,
-    pub highlighter_color: String,
-    pub highlighter_width: f64,
     pub open_sub_menu: Option<super::ElementSubMenu>,
     pub custom_color_hex: String,
     pub custom_color_editing: bool,
@@ -139,13 +134,8 @@ impl Default for EdgelessAuthoringState {
         Self {
             element_panel_anchor: None,
             tool: EdgelessTool::default(),
-            last_shape_type: None,
-            connector_mode: ConnectorMode::Curve,
+            props: EdgelessProps::default(),
             shape_picker_open: false,
-            brush_color: super::DEFAULT_BRUSH_COLOR.to_string(),
-            brush_width: 4.0,
-            highlighter_color: super::DEFAULT_HIGHLIGHTER_COLOR.to_string(),
-            highlighter_width: 22.0,
             open_sub_menu: None,
             custom_color_hex: String::new(),
             custom_color_editing: false,
@@ -171,22 +161,6 @@ impl Default for EdgelessAuthoringState {
 }
 
 impl EdgelessAuthoringState {
-    pub fn active_stroke_color(&self, highlighter: bool) -> &str {
-        if highlighter {
-            &self.highlighter_color
-        } else {
-            &self.brush_color
-        }
-    }
-
-    pub fn active_stroke_width(&self, highlighter: bool) -> f64 {
-        if highlighter {
-            self.highlighter_width
-        } else {
-            self.brush_width
-        }
-    }
-
     pub fn selection_is_locked(&self) -> bool {
         self.painted_items
             .iter()
@@ -201,7 +175,7 @@ impl EdgelessAuthoringState {
     pub fn active_shape_type(&self) -> ShapePreset {
         match self.tool {
             EdgelessTool::Shape(t) => t,
-            _ => self.last_shape_type.unwrap_or(ShapePreset::Rect),
+            _ => self.props.last_shape().unwrap_or(ShapePreset::Rect),
         }
     }
 

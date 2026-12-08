@@ -13,8 +13,9 @@ use y_octo::{Any, SessionValue};
 use crate::PlaygroundView;
 
 use super::{
-    QuickConnectDirection, WorldRect, cloned_shape_world_rect_avoiding, find_surface_element,
-    next_index_after, next_spatial_index, paste_convert::json_to_any,
+    EdgelessPropsKey, QuickConnectDirection, WorldRect, cloned_shape_world_rect_avoiding,
+    creation_style::style_surface_element, find_surface_element, next_index_after,
+    next_spatial_index, paste_convert::json_to_any,
 };
 
 fn shape_type_wire(st: ShapeType) -> &'static str {
@@ -336,6 +337,7 @@ impl PlaygroundView {
                 .map(|_| direction.source_port());
             let conn_id_clone = conn_id.clone();
             let now_ms = self.now_ms(cx) as u64;
+            let defaults = self.edgeless.authoring.props.resolved().clone();
             let commit = self.page_mut().ok().and_then(|page| {
                 page.structural_edit(now_ms, move |page| {
                     page.add_surface_element(
@@ -352,7 +354,14 @@ impl PlaygroundView {
                         },
                         now_ms,
                     )?;
-                    Ok(())
+                    style_surface_element(
+                        page,
+                        &defaults,
+                        EdgelessPropsKey::Connector,
+                        &["mode"],
+                        (&sid, &conn_id_clone),
+                        now_ms,
+                    )
                 })
                 .ok()
                 .flatten()
@@ -444,6 +453,7 @@ impl PlaygroundView {
             target_rect.h as f64,
         ]);
         let now_ms = self.now_ms(cx) as u64;
+        let defaults = self.edgeless.authoring.props.resolved().clone();
         let commit = self.page_mut().ok().and_then(|page| {
             page.structural_edit(now_ms, move |page| {
                 page.add_surface_element(
@@ -488,7 +498,14 @@ impl PlaygroundView {
                     },
                     now_ms,
                 )?;
-                Ok(())
+                style_surface_element(
+                    page,
+                    &defaults,
+                    EdgelessPropsKey::Connector,
+                    &["mode"],
+                    (&sid, &new_conn_clone),
+                    now_ms,
+                )
             })
             .ok()
             .flatten()

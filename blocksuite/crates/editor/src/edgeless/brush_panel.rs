@@ -7,6 +7,7 @@ use ui::{
 };
 
 use crate::{
+    block_flow::hsla_to_css_hex,
     overlays::TOOLBAR_CHROME_BTN_RADIUS,
     theme::{Palette, PlaygroundTheme},
 };
@@ -15,17 +16,53 @@ use super::toolbar::{
     BRUSH_TOOL_SWATCH_SPECS, ChromeHoverTarget, EdgelessChromeMotionState, bind_chrome_button,
 };
 use super::{
-    BRUSH_LINE_WIDTHS, EDGELESS_VIEWPORT_ID, EdgelessToolbarHost, HIGHLIGHTER_LINE_WIDTHS,
+    BRUSH_LINE_WIDTHS, EDGELESS_VIEWPORT_ID, EdgelessColor, EdgelessToolbarHost,
+    HIGHLIGHTER_LINE_WIDTHS,
 };
 
 /// Preset brush line widths in world pixels (`model/src/consts/line.ts`).
 pub const BRUSH_WIDTH_TIERS: [f64; 6] = BRUSH_LINE_WIDTHS;
 /// Preset highlighter line widths in world pixels (`model/src/consts/line.ts`).
 pub const HIGHLIGHTER_WIDTH_TIERS: [f64; 6] = HIGHLIGHTER_LINE_WIDTHS;
-/// Default brush color token.
+/// Brush color token of the black swatch.
 pub const DEFAULT_BRUSH_COLOR: &str = "--affine-v2-edgeless-palette-black";
-/// Default highlighter color token.
-pub const DEFAULT_HIGHLIGHTER_COLOR: &str = "--affine-palette-line-blue";
+/// Token of the swatch that stands for the default highlighter color.
+const HIGHLIGHTER_DEFAULT_SWATCH: &str = "--affine-palette-line-blue";
+/// `DefaultTheme.hightlighterColor`.
+const HIGHLIGHTER_DEFAULT_COLOR: &str = "#84cfff4d";
+
+/// The color a pen swatch writes. The black brush is `DefaultTheme.black`. A highlighter
+/// color is the swatch at 30 % alpha (`adjustColorAlpha(color, 0.3)` in `pen-menu.ts`), and
+/// its blue swatch is the default `#84cfff4d`.
+pub fn pen_swatch_color(token: &str, highlighter: bool) -> EdgelessColor {
+    let translucent = || {
+        let hex = |theme: PlaygroundTheme| {
+            theme
+                .css_color(token)
+                .map(|color| format!("{}4d", hsla_to_css_hex(color)))
+        };
+        match (hex(PlaygroundTheme::Dark), hex(PlaygroundTheme::Light)) {
+            (Some(dark), Some(light)) if dark == light => EdgelessColor::Single(dark),
+            (Some(dark), Some(light)) => EdgelessColor::Themed { dark, light },
+            _ => EdgelessColor::single(token),
+        }
+    };
+    match (highlighter, token) {
+        (true, HIGHLIGHTER_DEFAULT_SWATCH) => EdgelessColor::single(HIGHLIGHTER_DEFAULT_COLOR),
+        (true, _) => translucent(),
+        (false, DEFAULT_BRUSH_COLOR) => EdgelessColor::themed("#ffffff", "#000000"),
+        (false, _) => EdgelessColor::single(token),
+    }
+}
+
+/// The token of the swatch that writes `color`, or `""` when no swatch does.
+pub fn active_pen_swatch(highlighter: bool, color: &EdgelessColor) -> &'static str {
+    BRUSH_TOOL_SWATCH_SPECS
+        .iter()
+        .map(|&(_, token, _)| token)
+        .find(|token| pen_swatch_color(token, highlighter) == *color)
+        .unwrap_or("")
+}
 
 /// Animated transition state for the Brush / Highlighter secondary panel.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -245,4 +282,39 @@ pub(super) fn build_brush_panel<V: EdgelessToolbarHost>(
         panel = panel.shadow(shadows.into());
     }
     panel.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::edgeless::EdgelessProps;
+
+    #[test]
+    fn pen_swatches_map_to_default_colors() {
+        let props = EdgelessProps::default();
+        let (brush, _) = props.pen(false);
+        let (highlighter, width) = props.pen(true);
+        assert_eq!(active_pen_swatch(false, brush), DEFAULT_BRUSH_COLOR);
+        assert_eq!(
+            active_pen_swatch(true, highlighter),
+            "--affine-palette-line-blue"
+        );
+        assert_eq!(width, 22.0);
+        let green = pen_swatch_color("--affine-palette-line-green", true);
+        let EdgelessColor::Single(hex) = &green else {
+            panic!("one color in both themes: {green:?}");
+        };
+        assert!(
+            hex.starts_with('#') && hex.ends_with("4d") && hex.len() == 9,
+            "{hex}"
+        );
+        assert_eq!(
+            active_pen_swatch(true, &green),
+            "--affine-palette-line-green"
+        );
+        assert_eq!(
+            active_pen_swatch(true, &EdgelessColor::single("#010203")),
+            ""
+        );
+    }
 }

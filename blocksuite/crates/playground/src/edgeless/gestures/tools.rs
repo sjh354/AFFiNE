@@ -1,13 +1,16 @@
 //! Canvas tools that act on one press or one key: the eraser release, mind map placement, the
 //! linked document picker, and the shared move of items by a world delta.
 
-use std::{collections::BTreeSet, ops::Range};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
 use blocksuite_editor::{edgeless::LinkPickerRow, inline_input::Utf16ImeBuffer};
 use blocksuite_playground_doc::{
     DocError, DocResult,
     fractional_index::generate_key_between,
-    read::MindmapStyle,
+    read::{MindmapLayoutType, MindmapNodeDetail, MindmapStyle, SurfaceMindmap},
     schema::{
         BlockSpec, ConnectorEndpointSpec, MindmapNodeSpec, SurfaceElementSpec, map_array_any,
     },
@@ -128,6 +131,7 @@ impl PlaygroundView {
             return;
         };
         let child_w = super::measure_mindmap_child_width("Text", window.text_system());
+        let layout_type = self.edgeless.authoring.props.resolved().mindmap.layout_type;
         let now = self.now_ms(cx) as u64;
         let Ok(page) = self.page_mut() else {
             return;
@@ -144,7 +148,7 @@ impl PlaygroundView {
                 index = key(Some(&current))?;
                 Ok(current)
             };
-            super::add_default_mindmap_shapes(
+            let frames = super::add_default_mindmap_shapes(
                 page,
                 &surface,
                 [root_id.as_str(), c1.as_str(), c2.as_str(), c3.as_str()],
@@ -156,32 +160,65 @@ impl PlaygroundView {
             let k0 = key(None)?;
             let k1 = key(Some(&k0))?;
             let k2 = key(Some(&k1))?;
-            let node = |id: &String, index: &String, parent: Option<&String>| {
+            let children = [
+                (root_id, &k0, None),
+                (c1, &k0, Some(root_id)),
+                (c2, &k1, Some(root_id)),
+                (c3, &k2, Some(root_id)),
+            ]
+            .map(|(id, index, parent)| {
                 let spec = MindmapNodeSpec {
                     index: index.clone(),
                     parent: parent.cloned(),
                     collapsed: false,
                 };
                 (id.clone(), spec)
-            };
+            });
             page.add_surface_element(
                 &surface,
                 mindmap_id.as_str(),
                 &index,
                 SurfaceElementSpec::Mindmap {
                     seed: 23,
-                    layout_type: 0,
+                    layout_type: layout_type as i32,
                     style: style as i32,
-                    children: vec![
-                        node(root_id, &k0, None),
-                        node(c1, &k0, Some(root_id)),
-                        node(c2, &k1, Some(root_id)),
-                        node(c3, &k2, Some(root_id)),
-                    ],
+                    children: children.to_vec(),
                 },
                 now,
-            )
-            .map(drop)
+            )?;
+            if layout_type == MindmapLayoutType::Right {
+                return Ok(());
+            }
+            let tree = SurfaceMindmap {
+                layout_type,
+                style,
+                nodes: children
+                    .iter()
+                    .map(|(id, spec)| {
+                        let detail = MindmapNodeDetail {
+                            index: spec.index.clone(),
+                            parent: spec.parent.clone(),
+                            collapsed: false,
+                        };
+                        (id.clone(), detail)
+                    })
+                    .collect(),
+            };
+            let rects = children
+                .iter()
+                .zip(frames)
+                .map(|((id, _), frame)| (id.clone(), frame))
+                .collect();
+            for (id, xywh) in super::compute_relayout_xywh(&tree, &rects, &BTreeMap::new()) {
+                page.set_surface_element_field(
+                    &surface,
+                    &id,
+                    "xywh",
+                    SessionValue::Any(Any::String(PageDocSession::format_xywh(xywh))),
+                    now,
+                )?;
+            }
+            Ok(())
         };
         if let Ok(Some(commit)) = page.structural_edit(now, edit) {
             self.did_edgeless_doc_commit(commit, cx);
