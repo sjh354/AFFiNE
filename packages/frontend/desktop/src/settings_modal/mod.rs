@@ -12,6 +12,7 @@ mod backup_page;
 mod backup_tests;
 mod billing_format;
 mod billing_page;
+mod confirm_card;
 mod controls;
 mod editor_page;
 #[cfg(not(target_arch = "wasm32"))]
@@ -171,8 +172,8 @@ impl RenderOnce for SettingsModal {
         let shell = self.shell.downgrade();
         let theme = crate::theme_tokens_for(mode);
         let mut stops = FocusStops::default();
-        let nav_scroll = (!compact)
-            .then(|| ScrollRegion::use_state("desktop.settings.navigation.state", window, app));
+        let nav_scroll =
+            (!compact).then(|| ScrollRegion::use_state("settings-nav-scroll-state", window, app));
         let nav = self.navigation(
             page,
             &selection,
@@ -225,7 +226,7 @@ impl RenderOnce for SettingsModal {
         let key_tpl_menu = tpl_menu.clone();
         let key_date_menu = date_menu.clone();
         let esc_shell = shell.clone();
-        let delete_overlay = workspace_pages::render_delete_confirm_overlay(
+        let delete_overlay = confirm_card::render_delete_confirm_overlay(
             &delete_prompt,
             &selection,
             &self.shell,
@@ -251,7 +252,7 @@ impl RenderOnce for SettingsModal {
             app,
         );
         #[cfg(not(target_arch = "wasm32"))]
-        let backup_overlay = pages::render_backup_delete_confirm_overlay(
+        let backup_overlay = confirm_card::render_backup_delete_confirm_overlay(
             &backup_prompt,
             &backup_state,
             &self.shell,

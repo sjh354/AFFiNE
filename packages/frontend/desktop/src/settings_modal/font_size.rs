@@ -8,7 +8,7 @@ use ui::{
 use super::controls::{FocusStops, focus_stop};
 use crate::{DesktopFlexExt, DesktopPalette, DesktopShellView, state::EditorFontPreferences};
 
-const SLIDER_ID: &str = "desktop.settings.font.size";
+const SLIDER_ID: &str = "settings-font-size";
 const THUMB: f32 = 14.0;
 const HIT_HEIGHT: f32 = 28.0;
 
@@ -49,7 +49,7 @@ pub(super) fn slider(
     let mut thumb = div()
         .snapshot(
             ui::snap_id!("desktop.settings.font.size.thumb"),
-            Some(SLIDER_ID),
+            Some("desktop.settings.font.size"),
         )
         .absolute()
         .left(ui::relative(fraction))
@@ -61,7 +61,10 @@ pub(super) fn slider(
     let focus_ring = focus.is_focused(window) && window.last_input_was_keyboard();
     let mut track = div()
         .id(SLIDER_ID)
-        .snapshot(ui::snap_id!("{SLIDER_ID}"), Some(super::MODAL_ID))
+        .snapshot(
+            ui::snap_id!("desktop.settings.font.size"),
+            Some(super::MODAL_ID),
+        )
         .track_focus(&focus)
         .snapshot_focused(focus.is_focused(window))
         .rounded(px(6.0))

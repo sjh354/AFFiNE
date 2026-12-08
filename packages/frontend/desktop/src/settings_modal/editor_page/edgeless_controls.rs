@@ -175,9 +175,24 @@ fn radio_nav_index(key: &str, selected_idx: usize, len: usize) -> Option<usize> 
     }
 }
 
+#[inline(always)]
+fn child_snap(parent: &ui::SnapshotId, suffix: &str) -> ui::SnapshotId {
+    ui::snap_id!("{}.{suffix}", ui::SharedString::from(parent.clone()))
+}
+
+#[inline(always)]
+fn child_snap_lower(parent: &ui::SnapshotId, suffix: &str) -> ui::SnapshotId {
+    ui::snap_id!(
+        "{}.{}",
+        ui::SharedString::from(parent.clone()),
+        suffix.to_ascii_lowercase()
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn reset_button(
     id: &'static str,
+    snap: ui::SnapshotId,
     label: &'static str,
     dirty: bool,
     fallback: CardFocusAnchor,
@@ -189,7 +204,7 @@ pub(super) fn reset_button(
 ) -> Div {
     let mut btn = div()
         .id(id)
-        .snapshot(ui::snap_id!("{id}"), Some(MODAL_ID))
+        .snapshot(snap, Some(MODAL_ID))
         .snapshot_text(label)
         .h(px(24.0))
         .px(px(8.0))
@@ -310,7 +325,8 @@ pub(super) fn group_card(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn swatch_strip(
-    prefix: &'static str,
+    id: &'static str,
+    snap: ui::SnapshotId,
     palettes: &[PaletteSwatch],
     current: &EdgelessColor,
     mode: ThemeMode,
@@ -327,7 +343,7 @@ pub(super) fn swatch_strip(
         .iter()
         .position(|s| color_matches_swatch(current, *s))
         .unwrap_or(0);
-    let stop = focus_stop(prefix, stops, window, app);
+    let stop = focus_stop(id, stops, window, app);
     if let Some(a) = anchor {
         a.record(&stop);
     }
@@ -343,8 +359,8 @@ pub(super) fn swatch_strip(
             .collect(),
     );
     let mut row = div()
-        .id(prefix)
-        .snapshot(ui::snap_id!("{prefix}"), Some(MODAL_ID))
+        .id(id)
+        .snapshot(snap.clone(), Some(MODAL_ID))
         .snapshot_focused(group_focused)
         .track_focus(&group_focus)
         .p(px(2.0))
@@ -377,10 +393,8 @@ pub(super) fn swatch_strip(
             app.stop_propagation();
         })
         .child(stop.probe());
-    for swatch in palettes {
+    for (idx, swatch) in palettes.iter().enumerate() {
         let selected = color_matches_swatch(current, *swatch);
-        let id = format!("{prefix}.{}", swatch.key.to_ascii_lowercase());
-        let id_owned: ui::SharedString = id.clone().into();
         let down_focus = group_focus.clone();
         let weak = shell.clone();
         let target_color = EdgelessColor::from(swatch.to_color_value());
@@ -401,8 +415,8 @@ pub(super) fn swatch_strip(
             dot = dot.bg(fill);
         }
         let chip = div()
-            .id(ui::ElementId::Name(id_owned))
-            .snapshot(ui::snap_id!("{id}"), Some(MODAL_ID))
+            .id((id, idx))
+            .snapshot(child_snap_lower(&snap, swatch.key), Some(MODAL_ID))
             .snapshot_text(swatch.key)
             .size(px(24.0))
             .rounded(px(12.0))
@@ -434,7 +448,8 @@ pub(super) fn swatch_strip(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn choice_pills_with<T: Copy + PartialEq + 'static>(
-    prefix: &'static str,
+    id: &'static str,
+    snap: ui::SnapshotId,
     options: &[(&'static str, &'static str, T)],
     current: T,
     disabled: bool,
@@ -451,8 +466,8 @@ pub(super) fn choice_pills_with<T: Copy + PartialEq + 'static>(
         .position(|(_, _, v)| *v == current)
         .unwrap_or(0);
     let mut row = div()
-        .id(prefix)
-        .snapshot(ui::snap_id!("{prefix}"), Some(MODAL_ID))
+        .id(id)
+        .snapshot(snap.clone(), Some(MODAL_ID))
         .p(px(2.0))
         .rounded(px(8.0))
         .border_1()
@@ -463,7 +478,7 @@ pub(super) fn choice_pills_with<T: Copy + PartialEq + 'static>(
         .gap(px(4.0));
     let mut group_focus = None;
     if !disabled {
-        let stop = focus_stop(prefix, stops, window, app);
+        let stop = focus_stop(id, stops, window, app);
         if let Some(a) = anchor {
             a.record(&stop);
         }
@@ -498,13 +513,11 @@ pub(super) fn choice_pills_with<T: Copy + PartialEq + 'static>(
             .child(stop.probe());
         group_focus = Some(focus);
     }
-    for &(key, label, value) in options {
+    for (idx, &(key, label, value)) in options.iter().enumerate() {
         let selected = current == value;
-        let id = format!("{prefix}.{key}");
-        let id_owned: ui::SharedString = id.clone().into();
         let mut pill = div()
-            .id(ui::ElementId::Name(id_owned))
-            .snapshot(ui::snap_id!("{id}"), Some(MODAL_ID))
+            .id((id, idx))
+            .snapshot(child_snap(&snap, key), Some(MODAL_ID))
             .snapshot_text(label)
             .h(px(26.0))
             .px(px(9.0))
@@ -556,7 +569,8 @@ pub(super) fn choice_pills_with<T: Copy + PartialEq + 'static>(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn choice_pills<T: Copy + PartialEq + 'static>(
-    prefix: &'static str,
+    id: &'static str,
+    snap: ui::SnapshotId,
     options: &[(&'static str, &'static str, T)],
     current: T,
     disabled: bool,
@@ -570,7 +584,8 @@ pub(super) fn choice_pills<T: Copy + PartialEq + 'static>(
 ) -> Div {
     let weak = shell.clone();
     choice_pills_with(
-        prefix,
+        id,
+        snap,
         options,
         current,
         disabled,
@@ -589,7 +604,8 @@ pub(super) fn choice_pills<T: Copy + PartialEq + 'static>(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn line_width_pills(
-    prefix: &'static str,
+    id: &'static str,
+    snap: ui::SnapshotId,
     current: f64,
     disabled: bool,
     palette: DesktopPalette,
@@ -608,6 +624,6 @@ pub(super) fn line_width_pills(
         ("12", "12px", BRUSH_LINE_WIDTHS[5]),
     ];
     choice_pills(
-        prefix, &options, current, disabled, palette, shell, None, stops, window, app, apply,
+        id, snap, &options, current, disabled, palette, shell, None, stops, window, app, apply,
     )
 }

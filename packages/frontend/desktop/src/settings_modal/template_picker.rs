@@ -173,6 +173,31 @@ pub(super) fn toggle_switch(
     app: &mut App,
     on_toggle: Rc<dyn Fn(bool, &mut App)>,
 ) -> impl IntoElement + use<> {
+    toggle_switch_snap(
+        id,
+        ui::snap_id!("{id}"),
+        checked,
+        disabled,
+        palette,
+        stops,
+        window,
+        app,
+        on_toggle,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn toggle_switch_snap(
+    id: &'static str,
+    snap: ui::SnapshotId,
+    checked: bool,
+    disabled: bool,
+    palette: DesktopPalette,
+    stops: &mut FocusStops,
+    window: &mut Window,
+    app: &mut App,
+    on_toggle: Rc<dyn Fn(bool, &mut App)>,
+) -> impl IntoElement + use<> {
     let stop = (!disabled).then(|| focus_stop(id, stops, window, app));
     let focused = stop.as_ref().is_some_and(|s| s.handle.is_focused(window));
     let keyboard = window.last_input_was_keyboard();
@@ -207,7 +232,7 @@ pub(super) fn toggle_switch(
         .flex()
         .items_center()
         .id(id)
-        .snapshot(ui::snap_id!("{id}"), Some(MODAL_ID))
+        .snapshot(snap, Some(MODAL_ID))
         .snapshot_focused(focused)
         .child(pill);
     if disabled {

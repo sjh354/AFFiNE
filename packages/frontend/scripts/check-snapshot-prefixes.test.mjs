@@ -273,6 +273,61 @@ const DESKTOP_SECTION11_RATCHET_271_PREFIXES = [
   'desktop.public_reader.',
   'desktop.qs.block.',
 ];
+const DESKTOP_SECTION11_RATCHET_319_PREFIXES = [
+  'desktop.comments.anchor.',
+  'desktop.comments.delete.bar.',
+  'desktop.comments.delete.cancel.',
+  'desktop.comments.delete.confirm.',
+  'desktop.comments.edit.',
+  'desktop.comments.entry.',
+  'desktop.comments.resolve.',
+  'desktop.comments.thread.',
+  'desktop.explorer.collection.add_doc.',
+  'desktop.explorer.filters.filter.remove.',
+  'desktop.explorer.filters.menu.item.',
+  'desktop.header.share.server.',
+  'desktop.page_header.icon_picker.emoji.',
+  'desktop.page_header.prop.',
+  'desktop.page_header.tag.',
+  'desktop.page_header.tag_picker.item.',
+  'desktop.settings.account.device.',
+  'desktop.settings.appearance.',
+  'desktop.settings.backup',
+  'desktop.settings.delete_workspace_confirm',
+  'desktop.settings.editor.',
+  'desktop.settings.font.',
+  'desktop.settings.license.',
+  'desktop.settings.members.row.',
+  'desktop.settings.mode.',
+  'desktop.settings.navigation',
+  'desktop.settings.page_width.',
+  'desktop.settings.preference.archive_error',
+  'desktop.settings.preference.workspace_access.error',
+  'desktop.settings.properties.delete_btn.',
+  'desktop.settings.properties.delete_cancel.',
+  'desktop.settings.properties.delete_confirm.',
+  'desktop.settings.properties.item.',
+  'desktop.settings.properties.kind.',
+  'desktop.settings.properties.rename.',
+  'desktop.settings.properties.rename_btn.',
+  'desktop.settings.properties.rename_cancel.',
+  'desktop.settings.properties.rename_save.',
+  'desktop.settings.properties.vis.',
+  'desktop.settings.theme.',
+  'desktop.shell.cloud_candidate.',
+  'desktop.shell.cloud_oauth.',
+  'desktop.shell.cloud_server_pick.',
+  'desktop.sidebar.cloud_workspace.',
+  'desktop.sidebar.fav_fgroup.',
+  'desktop.sidebar.fgroup.',
+  'desktop.sidebar.link_picker.item.',
+  'desktop.topbar.',
+];
+const RATCHET_319_BROAD_PARENTS = new Set([
+  'desktop.settings.appearance.',
+  'desktop.settings.delete_workspace_confirm',
+  'desktop.settings.font.',
+]);
 
 const NON_OVERLAPPING_PREFIXES = new Set([
   'desktop.explorer.display.body',
@@ -288,6 +343,9 @@ const NON_OVERLAPPING_PREFIXES = new Set([
   ...PAGE_FIND_PREFIXES,
   ...DESKTOP_SECTION11_RATCHET_271_PREFIXES.filter(
     prefix => prefix !== 'desktop.peek.'
+  ),
+  ...DESKTOP_SECTION11_RATCHET_319_PREFIXES.filter(
+    prefix => !RATCHET_319_BROAD_PARENTS.has(prefix)
   ),
 ]);
 
@@ -388,8 +446,8 @@ test('rejects bare snapshot container IDs in Wasm Data segments', () => {
   }
 });
 
-test('verifies all 271 live prefixes including desktop production sources', () => {
-  assert.equal(ZERO_IN_PRODUCTION.length, 271);
+test('verifies all 319 live prefixes including desktop production sources', () => {
+  assert.equal(ZERO_IN_PRODUCTION.length, 319);
   const firstBatchAdditions = ZERO_IN_PRODUCTION.slice(81, 175);
   assert.deepEqual(
     firstBatchAdditions,
@@ -456,7 +514,7 @@ test('verifies all 271 live prefixes including desktop production sources', () =
   );
   assert.deepEqual(ZERO_IN_PRODUCTION.slice(260, 261), SHELL_ROOT_PREFIXES);
   assert.deepEqual(ZERO_IN_PRODUCTION.slice(261, 263), PAGE_FIND_PREFIXES);
-  const ratchet271Additions = ZERO_IN_PRODUCTION.slice(263);
+  const ratchet271Additions = ZERO_IN_PRODUCTION.slice(263, 271);
   assert.deepEqual(
     ratchet271Additions,
     DESKTOP_SECTION11_RATCHET_271_PREFIXES,
@@ -466,6 +524,17 @@ test('verifies all 271 live prefixes including desktop production sources', () =
     ratchet271Additions,
     [...ratchet271Additions].sort(),
     'Desktop Section 11 ratchet 271 prefixes must stay sorted lexicographically'
+  );
+  const ratchet319Additions = ZERO_IN_PRODUCTION.slice(271);
+  assert.deepEqual(
+    ratchet319Additions,
+    DESKTOP_SECTION11_RATCHET_319_PREFIXES,
+    'Desktop Section 11 ratchet 319 prefixes must match appended order'
+  );
+  assert.deepEqual(
+    ratchet319Additions,
+    [...ratchet319Additions].sort(),
+    'Desktop Section 11 ratchet 319 prefixes must stay sorted lexicographically'
   );
   assert.equal(
     new Set(ZERO_IN_PRODUCTION).size,
@@ -527,6 +596,23 @@ test('verifies all 271 live prefixes including desktop production sources', () =
     ...PAGE_FIND_PREFIXES,
     ...DESKTOP_SECTION11_RATCHET_271_PREFIXES,
   ]) {
+    for (const existing of ZERO_IN_PRODUCTION.slice(0, 271)) {
+      if (existing === prefix) continue;
+      assert.equal(
+        prefix.startsWith(existing),
+        false,
+        `Redundant addition ${prefix} is already covered by ${existing}`
+      );
+      if (NON_OVERLAPPING_PREFIXES.has(prefix)) {
+        assert.equal(
+          existing.startsWith(prefix),
+          false,
+          `Addition ${prefix} shadows existing prefix ${existing}`
+        );
+      }
+    }
+  }
+  for (const prefix of DESKTOP_SECTION11_RATCHET_319_PREFIXES) {
     for (const existing of ZERO_IN_PRODUCTION) {
       if (existing === prefix) continue;
       assert.equal(
@@ -549,7 +635,7 @@ test('verifies all 271 live prefixes including desktop production sources', () =
     true,
     `Missing prefixes in repo: ${result.missing.join(', ')}`
   );
-  assert.equal(Object.keys(result.counts).length, 271);
+  assert.equal(Object.keys(result.counts).length, 319);
   for (const prefix of [
     ...DESKTOP_PREFIXES,
     ...NEW_DESKTOP_PREFIXES,
@@ -564,6 +650,7 @@ test('verifies all 271 live prefixes including desktop production sources', () =
     ...SHELL_ROOT_PREFIXES,
     ...PAGE_FIND_PREFIXES,
     ...DESKTOP_SECTION11_RATCHET_271_PREFIXES,
+    ...DESKTOP_SECTION11_RATCHET_319_PREFIXES,
   ]) {
     assert.ok(
       result.counts[prefix] >= 1,
@@ -644,6 +731,7 @@ test('fails CLI gate on desktop prefixes in Section 11 and ignores custom/code s
     ...DISPLAY_AND_LINK_PICKER_PREFIXES,
     ...SETTINGS_AND_TRASH_SELECT_PREFIXES,
     ...DESKTOP_SECTION11_RATCHET_271_PREFIXES,
+    ...DESKTOP_SECTION11_RATCHET_319_PREFIXES,
   ]) {
     const payload = `${prefix}item-1`;
     const wasm = buildWasm([buildPassiveDataSection([payload])]);
@@ -770,7 +858,7 @@ test('fails CLI gate on desktop prefixes in Section 11 and ignores custom/code s
       encoding: 'utf8',
     });
     assert.equal(passRun.status, 0, passRun.stderr);
-    assert.match(passRun.stdout, /271\/271 prefixes at 0/);
+    assert.match(passRun.stdout, /319\/319 prefixes at 0/);
 
     const desktopOnlyOptWasm = join(dir, 'affine_desktop_bg.opt.wasm');
     writeFileSync(
@@ -783,7 +871,7 @@ test('fails CLI gate on desktop prefixes in Section 11 and ignores custom/code s
       { encoding: 'utf8' }
     );
     assert.equal(singleRun.status, 0, singleRun.stderr);
-    assert.match(singleRun.stdout, /271\/271 prefixes at 0/);
+    assert.match(singleRun.stdout, /319\/319 prefixes at 0/);
     assert.match(singleRun.stdout, /affine_desktop_bg\.opt\.wasm/);
   } finally {
     rmSync(dir, { recursive: true, force: true });

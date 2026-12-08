@@ -24,7 +24,7 @@ use super::{
     controls::{FocusStops, control_row, focus_stop, picker, section},
     i18n::SettingsStrings,
     new_doc_default_mode,
-    template_picker::toggle_switch,
+    template_picker::toggle_switch_snap,
 };
 use crate::{
     DesktopAppState, DesktopFlexExt, DesktopPalette,
@@ -32,7 +32,7 @@ use crate::{
     workbench::{DesktopShellView, editor_prefs},
 };
 
-const DATE_FORMAT_TRIGGER_ID: &str = "desktop.settings.editor.date_format";
+const DATE_FORMAT_TRIGGER_ID: &str = "settings-editor-date-format";
 
 #[derive(Default)]
 pub(super) struct DateFormatMenuState {
@@ -76,7 +76,7 @@ pub(super) fn date_format_menu_state(
     window: &mut Window,
     app: &mut App,
 ) -> Entity<DateFormatMenuState> {
-    window.use_keyed_state("desktop.settings.editor.date_format.menu", app, |_, _| {
+    window.use_keyed_state("settings-editor-date-format-menu", app, |_, _| {
         DateFormatMenuState::default()
     })
 }
@@ -181,7 +181,10 @@ fn date_format_selector(
     let probe_menu = menu.clone();
     let trigger = div()
         .id(DATE_FORMAT_TRIGGER_ID)
-        .snapshot(ui::snap_id!("{DATE_FORMAT_TRIGGER_ID}"), Some(MODAL_ID))
+        .snapshot(
+            ui::snap_id!("desktop.settings.editor.date_format"),
+            Some(MODAL_ID),
+        )
         .snapshot_focused(focused)
         .snapshot_text(date_format_label(current, journal))
         .track_focus(&stop.handle)
@@ -274,7 +277,7 @@ fn date_format_selector(
         let weak_shell = shell.downgrade();
         let panel =
             div()
-                .id("desktop.settings.editor.date_format.menu")
+                .id("settings-editor-date-format-menu")
                 .snapshot(
                     ui::snap_id!("desktop.settings.editor.date_format.menu"),
                     Some(MODAL_ID),
@@ -353,7 +356,7 @@ fn date_format_selector(
                 .inset_0()
                 .child(
                     div()
-                        .id("desktop.settings.editor.date_format.backdrop")
+                        .id("settings-editor-date-format-backdrop")
                         .size_full()
                         .on_mouse_down(MouseButton::Left, move |_, _, app| {
                             close_date_format_if_open(&close_backdrop, app);
@@ -408,8 +411,18 @@ impl SettingsModal {
                     &self.shell,
                     palette,
                     [
-                        ("desktop.settings.mode.page", t.mode_page, PageMode),
-                        ("desktop.settings.mode.edgeless", t.mode_edgeless, Edgeless),
+                        (
+                            "settings-mode-page",
+                            ui::snap_id!("desktop.settings.mode.page"),
+                            t.mode_page,
+                            PageMode,
+                        ),
+                        (
+                            "settings-mode-edgeless",
+                            ui::snap_id!("desktop.settings.mode.edgeless"),
+                            t.mode_edgeless,
+                            Edgeless,
+                        ),
                     ],
                     default_mode,
                     |state, mode| state.default_doc_mode = mode,
@@ -427,9 +440,24 @@ impl SettingsModal {
                     &self.shell,
                     palette,
                     [
-                        ("desktop.settings.font.sans", t.rows.font_sans, Sans),
-                        ("desktop.settings.font.serif", t.rows.font_serif, Serif),
-                        ("desktop.settings.font.mono", t.rows.font_mono, Mono),
+                        (
+                            "settings-font-sans",
+                            ui::snap_id!("desktop.settings.font.sans"),
+                            t.rows.font_sans,
+                            Sans,
+                        ),
+                        (
+                            "settings-font-serif",
+                            ui::snap_id!("desktop.settings.font.serif"),
+                            t.rows.font_serif,
+                            Serif,
+                        ),
+                        (
+                            "settings-font-mono",
+                            ui::snap_id!("desktop.settings.font.mono"),
+                            t.rows.font_mono,
+                            Mono,
+                        ),
                     ],
                     font_style,
                     |state, style| state.editor_font.style = style,
@@ -452,8 +480,9 @@ impl SettingsModal {
                 t.rows.auto_title_desc,
                 {
                     let auto_title_shell = weak_shell.clone();
-                    toggle_switch(
-                        "desktop.settings.editor.auto_title_new_doc",
+                    toggle_switch_snap(
+                        "settings-editor-auto-title",
+                        ui::snap_id!("desktop.settings.editor.auto_title_new_doc"),
                         auto_title_new_doc,
                         false,
                         palette,
@@ -504,8 +533,9 @@ impl SettingsModal {
             t.rows.line_numbers_desc,
             {
                 let line_numbers_shell = weak_shell.clone();
-                toggle_switch(
-                    "desktop.settings.editor.code_line_numbers",
+                toggle_switch_snap(
+                    "settings-editor-line-numbers",
+                    ui::snap_id!("desktop.settings.editor.code_line_numbers"),
                     code_block_line_numbers,
                     false,
                     palette,
@@ -532,11 +562,17 @@ impl SettingsModal {
                     palette,
                     [
                         (
-                            "desktop.settings.page_width.standard",
+                            "settings-page-width-standard",
+                            ui::snap_id!("desktop.settings.page_width.standard"),
                             t.page_width_standard,
                             false,
                         ),
-                        ("desktop.settings.page_width.full", t.page_width_full, true),
+                        (
+                            "settings-page-width-full",
+                            ui::snap_id!("desktop.settings.page_width.full"),
+                            t.page_width_full,
+                            true,
+                        ),
                     ],
                     full_width,
                     DesktopAppState::set_full_width_layout,
@@ -552,8 +588,9 @@ impl SettingsModal {
                 t.rows.doc_info_desc,
                 {
                     let doc_info_shell = weak_shell.clone();
-                    toggle_switch(
-                        "desktop.settings.editor.display_doc_info",
+                    toggle_switch_snap(
+                        "settings-editor-doc-info",
+                        ui::snap_id!("desktop.settings.editor.display_doc_info"),
                         display_doc_info,
                         false,
                         palette,
@@ -575,8 +612,9 @@ impl SettingsModal {
                 t.rows.bi_links_desc,
                 {
                     let backlinks_shell = weak_shell;
-                    toggle_switch(
-                        "desktop.settings.editor.display_bi_directional_link",
+                    toggle_switch_snap(
+                        "settings-editor-bi-links",
+                        ui::snap_id!("desktop.settings.editor.display_bi_directional_link"),
                         display_bi_directional_link,
                         false,
                         palette,

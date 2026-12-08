@@ -232,7 +232,7 @@ impl Render for TitleInput {
         let (selection, reversed) = self.buffer.shown_selection();
         let bounds_entity = entity.clone();
         div()
-            .id("desktop.topbar.title_input")
+            .id("topbar-title-input")
             .snapshot(
                 ui::snap_id!("desktop.topbar.title_input"),
                 Some("desktop.workbench.topbar"),

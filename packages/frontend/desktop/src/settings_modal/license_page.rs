@@ -25,16 +25,16 @@ use crate::{
     DesktopFlexExt as _, DesktopPalette,
     cloud::{BillingEntry, BillingKey, BillingTarget, LicenseOp, LicenseOutcome},
     confirm_modal::{
-        ConfirmAction, ConfirmFocus, ConfirmIds, ConfirmKey, ConfirmModal, OverlayScroll,
-        confirm_key, float_confirm,
+        ConfirmAction, ConfirmFocus, ConfirmIds, ConfirmKey, ConfirmModal, ConfirmSnapshots,
+        OverlayScroll, confirm_key, float_confirm,
     },
     workbench::DesktopShellView,
 };
 
 const PREFIX: &str = "desktop.settings.license";
-const KEY_INPUT: &str = "desktop.settings.license.key";
+const KEY_INPUT: &str = "settings-license-key";
 const KEY_PLACEHOLDER: &str = "AAAA-AAAA-AAAA-AAAA-AAAA";
-const CONFIRM: &str = "desktop.settings.license.deactivate_confirm";
+const CONFIRM: &str = "settings-license-deactivate-confirm";
 /// One `name: value` line of the license card.
 fn fact(label: &'static str, value: String, palette: DesktopPalette) -> Div {
     div()
@@ -97,7 +97,7 @@ fn license_card(license: &WorkspaceLicense, b: &BillingStrings, palette: Desktop
 
 /// A row with a title, a description, and its controls below them.
 fn write_row(
-    id: &'static str,
+    snap: ui::SnapshotId,
     title: &'static str,
     description: &'static str,
     controls: Div,
@@ -105,7 +105,7 @@ fn write_row(
 ) -> Div {
     let description = secondary_line(description, palette);
     div()
-        .snapshot(ui::snap_id!("{id}"), Some(MODAL_ID))
+        .snapshot(snap, Some(MODAL_ID))
         .flex()
         .flex_col()
         .gap(px(8.0))
@@ -312,7 +312,7 @@ impl SettingsModal {
             None => {
                 let input = keyed_input(
                     (KEY_INPUT, ui::hash(&(key, draft))),
-                    ui::snap_id!("{KEY_INPUT}"),
+                    ui::snap_id!("desktop.settings.license.key"),
                     "",
                     KEY_PLACEHOLDER,
                     busy.is_some(),
@@ -359,7 +359,7 @@ impl SettingsModal {
                     .child(div().flex_1().min_w_0().child(input))
                     .child(activate);
                 rows.push(write_row(
-                    "desktop.settings.license.activate_row",
+                    ui::snap_id!("desktop.settings.license.activate_row"),
                     b.license_activate_title,
                     b.license_activate_desc,
                     field,
@@ -367,7 +367,7 @@ impl SettingsModal {
                 ));
                 let button = upload(format!("{PREFIX}.upload"), stops, window, app);
                 rows.push(write_row(
-                    "desktop.settings.license.upload_row",
+                    ui::snap_id!("desktop.settings.license.upload_row"),
                     b.license_upload_title,
                     b.license_upload_desc,
                     div().flex().child(button),
@@ -379,7 +379,7 @@ impl SettingsModal {
                 if one_time {
                     let button = upload(format!("{PREFIX}.replace"), stops, window, app);
                     rows.push(write_row(
-                        "desktop.settings.license.replace_row",
+                        ui::snap_id!("desktop.settings.license.replace_row"),
                         b.license_replace_title,
                         b.license_replace_desc,
                         div().flex().child(button),
@@ -476,9 +476,9 @@ impl SettingsModal {
         let card = ConfirmModal {
             ids: ConfirmIds {
                 dialog: CONFIRM,
-                close: "desktop.settings.license.deactivate_confirm.close",
-                cancel: "desktop.settings.license.deactivate_confirm.cancel",
-                confirm: "desktop.settings.license.deactivate_confirm.confirm",
+                close: "settings-license-deactivate-close",
+                cancel: "settings-license-deactivate-cancel",
+                confirm: "settings-license-deactivate-ok",
                 close_icon: ui::snap_id!("desktop.settings.license.deactivate_confirm.close.icon"),
                 title: ui::snap_id!("desktop.settings.license.deactivate_confirm.title"),
                 body: ui::snap_id!("desktop.settings.license.deactivate_confirm.body"),
@@ -500,14 +500,23 @@ impl SettingsModal {
             dismiss: dismiss.clone(),
             confirm: accept,
         }
-        .render_primary(t.cancel, Some(window));
+        .render_primary_with_snapshots(
+            t.cancel,
+            ConfirmSnapshots {
+                dialog: ui::snap_id!("desktop.settings.license.deactivate_confirm"),
+                close: ui::snap_id!("desktop.settings.license.deactivate_confirm.close"),
+                cancel: ui::snap_id!("desktop.settings.license.deactivate_confirm.cancel"),
+                confirm: ui::snap_id!("desktop.settings.license.deactivate_confirm.confirm"),
+            },
+            Some(window),
+        );
         let layer = div()
-            .id("desktop.settings.license.deactivate_confirm.layer")
+            .id("settings-license-deactivate-layer")
             .track_focus(&state.layer)
             .capture_key_down(keys);
         div().child(float_confirm(
             layer,
-            "desktop.settings.license.deactivate_confirm.backdrop",
+            "settings-license-deactivate-backdrop",
             card,
             (self.palette, viewport),
             &dismiss,

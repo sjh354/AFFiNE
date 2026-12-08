@@ -60,7 +60,8 @@ pub(super) fn edgeless_section(
     let note_anchor = CardFocusAnchor::default();
     let reset_all_shell = weak.clone();
     let reset_all_btn = reset_button(
-        "desktop.settings.editor.edgeless_defaults.reset_all",
+        "eg-reset-all",
+        ui::snap_id!("desktop.settings.editor.edgeless_defaults.reset_all"),
         t.reset_all,
         any_dirty,
         note_anchor.clone(),
@@ -121,7 +122,7 @@ pub(super) fn edgeless_section(
 
     div().child(
         div()
-            .id("desktop.settings.editor.edgeless_defaults")
+            .id("eg-defaults")
             .snapshot(
                 ui::snap_id!("desktop.settings.editor.edgeless_defaults"),
                 Some(MODAL_ID),
@@ -173,7 +174,8 @@ fn build_note_card(
 ) -> Div {
     let reset_shell = weak.clone();
     let reset_btn = reset_button(
-        "desktop.settings.editor.edgeless_note.reset",
+        "eg-note-reset",
+        ui::snap_id!("desktop.settings.editor.edgeless_note.reset"),
         t.reset,
         defaults.note != baseline.note,
         anchor.clone(),
@@ -212,7 +214,8 @@ fn build_note_card(
         setting_row_line(
             t.note_background,
             swatch_strip(
-                "desktop.settings.editor.edgeless_note.bg",
+                "eg-note-bg",
+                ui::snap_id!("desktop.settings.editor.edgeless_note.bg"),
                 &NOTE_BACKGROUND_PALETTES,
                 &defaults.note.background,
                 mode,
@@ -230,7 +233,8 @@ fn build_note_card(
         setting_row_line(
             t.note_corners,
             choice_pills(
-                "desktop.settings.editor.edgeless_note.corners",
+                "eg-note-corners",
+                ui::snap_id!("desktop.settings.editor.edgeless_note.corners"),
                 &corner_opts,
                 style.border_radius,
                 false,
@@ -248,7 +252,8 @@ fn build_note_card(
         setting_row_line(
             t.note_shadow,
             choice_pills(
-                "desktop.settings.editor.edgeless_note.shadow",
+                "eg-note-shadow",
+                ui::snap_id!("desktop.settings.editor.edgeless_note.shadow"),
                 &shadow_opts,
                 style.shadow_type,
                 false,
@@ -266,7 +271,8 @@ fn build_note_card(
         setting_row_line(
             t.note_border,
             choice_pills(
-                "desktop.settings.editor.edgeless_note.border",
+                "eg-note-border",
+                ui::snap_id!("desktop.settings.editor.edgeless_note.border"),
                 &border_opts,
                 style.border_style,
                 false,
@@ -284,7 +290,8 @@ fn build_note_card(
         setting_row_line(
             t.note_border_thickness,
             line_width_pills(
-                "desktop.settings.editor.edgeless_note.border_size",
+                "eg-note-border-size",
+                ui::snap_id!("desktop.settings.editor.edgeless_note.border_size"),
                 style.border_size,
                 style.border_style == StrokeStyle::None,
                 palette,
@@ -318,7 +325,8 @@ fn build_text_card(
     let anchor = CardFocusAnchor::default();
     let reset_shell = weak.clone();
     let reset_btn = reset_button(
-        "desktop.settings.editor.edgeless_text.reset",
+        "eg-text-reset",
+        ui::snap_id!("desktop.settings.editor.edgeless_text.reset"),
         t.reset,
         defaults.edgeless_text != baseline.edgeless_text,
         anchor.clone(),
@@ -341,7 +349,8 @@ fn build_text_card(
         setting_row_line(
             t.text_color,
             swatch_strip(
-                "desktop.settings.editor.edgeless_text.color",
+                "eg-text-color",
+                ui::snap_id!("desktop.settings.editor.edgeless_text.color"),
                 &STROKE_SHORT_PALETTES,
                 &et.color,
                 mode,
@@ -359,7 +368,8 @@ fn build_text_card(
         setting_row_line(
             t.text_font_family,
             choice_pills(
-                "desktop.settings.editor.edgeless_text.font_family",
+                "eg-text-font-family",
+                ui::snap_id!("desktop.settings.editor.edgeless_text.font_family"),
                 &TEXT_FONTS,
                 et.font_family,
                 false,
@@ -377,7 +387,8 @@ fn build_text_card(
         setting_row_line(
             t.text_font_style,
             choice_pills(
-                "desktop.settings.editor.edgeless_text.font_style",
+                "eg-text-font-style",
+                ui::snap_id!("desktop.settings.editor.edgeless_text.font_style"),
                 &style_opts,
                 et.font_style,
                 false,
@@ -395,7 +406,8 @@ fn build_text_card(
         setting_row_line(
             t.text_font_weight,
             choice_pills(
-                "desktop.settings.editor.edgeless_text.font_weight",
+                "eg-text-font-weight",
+                ui::snap_id!("desktop.settings.editor.edgeless_text.font_weight"),
                 &weight_opts,
                 et.font_weight,
                 false,
@@ -413,7 +425,8 @@ fn build_text_card(
         setting_row_line(
             t.text_alignment,
             choice_pills(
-                "desktop.settings.editor.edgeless_text.align",
+                "eg-text-align",
+                ui::snap_id!("desktop.settings.editor.edgeless_text.align"),
                 &align_opts,
                 et.text_align,
                 false,
@@ -449,7 +462,8 @@ fn build_frame_card(
     let anchor = CardFocusAnchor::default();
     let reset_shell = weak.clone();
     let reset_btn = reset_button(
-        "desktop.settings.editor.edgeless_frame.reset",
+        "eg-frame-reset",
+        ui::snap_id!("desktop.settings.editor.edgeless_frame.reset"),
         t.reset,
         defaults.frame != baseline.frame,
         anchor.clone(),
@@ -466,7 +480,8 @@ fn build_frame_card(
     let rows = vec![setting_row_line(
         t.frame_background,
         swatch_strip(
-            "desktop.settings.editor.edgeless_frame.bg",
+            "eg-frame-bg",
+            ui::snap_id!("desktop.settings.editor.edgeless_frame.bg"),
             &FRAME_FILL_PALETTES,
             &defaults.frame.background,
             mode,
@@ -501,7 +516,8 @@ fn build_pen_card(
     let anchor = CardFocusAnchor::default();
     let reset_shell = weak.clone();
     let reset_btn = reset_button(
-        "desktop.settings.editor.edgeless_pen.reset",
+        "eg-pen-reset",
+        ui::snap_id!("desktop.settings.editor.edgeless_pen.reset"),
         t.reset,
         defaults.brush != baseline.brush,
         anchor.clone(),
@@ -519,7 +535,8 @@ fn build_pen_card(
         setting_row_line(
             t.pen_color,
             swatch_strip(
-                "desktop.settings.editor.edgeless_pen.color",
+                "eg-pen-color",
+                ui::snap_id!("desktop.settings.editor.edgeless_pen.color"),
                 &STROKE_SHORT_PALETTES,
                 &defaults.brush.color,
                 mode,
@@ -537,7 +554,8 @@ fn build_pen_card(
         setting_row_line(
             t.pen_thickness,
             line_width_pills(
-                "desktop.settings.editor.edgeless_pen.width",
+                "eg-pen-width",
+                ui::snap_id!("desktop.settings.editor.edgeless_pen.width"),
                 defaults.brush.line_width.get(),
                 false,
                 palette,
@@ -574,7 +592,8 @@ fn build_mindmap_card(
     let anchor = CardFocusAnchor::default();
     let reset_shell = weak.clone();
     let reset_btn = reset_button(
-        "desktop.settings.editor.edgeless_mindmap.reset",
+        "eg-mm-reset",
+        ui::snap_id!("desktop.settings.editor.edgeless_mindmap.reset"),
         t.reset,
         defaults.mindmap != baseline.mindmap,
         anchor.clone(),
@@ -603,7 +622,8 @@ fn build_mindmap_card(
         setting_row_line(
             t.mindmap_style,
             choice_pills(
-                "desktop.settings.editor.edgeless_mindmap.style",
+                "eg-mm-style",
+                ui::snap_id!("desktop.settings.editor.edgeless_mindmap.style"),
                 &style_opts,
                 defaults.mindmap.style,
                 false,
@@ -621,7 +641,8 @@ fn build_mindmap_card(
         setting_row_line(
             t.mindmap_layout,
             choice_pills(
-                "desktop.settings.editor.edgeless_mindmap.layout",
+                "eg-mm-layout",
+                ui::snap_id!("desktop.settings.editor.edgeless_mindmap.layout"),
                 &layout_opts,
                 defaults.mindmap.layout_type,
                 false,

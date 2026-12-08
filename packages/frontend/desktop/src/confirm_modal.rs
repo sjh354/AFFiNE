@@ -154,6 +154,14 @@ pub(crate) struct ConfirmIds {
     pub(crate) description: SnapshotId,
 }
 
+/// Separate harness snapshot IDs for a confirmation whose `ConfirmIds` use short local keys.
+pub(crate) struct ConfirmSnapshots {
+    pub(crate) dialog: SnapshotId,
+    pub(crate) close: SnapshotId,
+    pub(crate) cancel: SnapshotId,
+    pub(crate) confirm: SnapshotId,
+}
+
 pub(crate) type ConfirmAction = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// One confirmation with the Web `ConfirmModal` geometry and `@toeverything/theme` buttons.
@@ -186,7 +194,16 @@ fn click(action: &ConfirmAction) -> impl Fn(&ui::ClickEvent, &mut Window, &mut A
 impl ConfirmModal<'_> {
     /// Renders the card. `window` marks the focused button in snapshots when it is given.
     pub(crate) fn render(self, window: Option<&Window>) -> Stateful<Div> {
-        self.render_with_fill(None, window)
+        self.render_with_fill(None, None, window)
+    }
+
+    /// Renders the card with separate harness snapshot IDs for its runtime-keyed controls.
+    pub(crate) fn render_with_snapshots(
+        self,
+        snaps: ConfirmSnapshots,
+        window: Option<&Window>,
+    ) -> Stateful<Div> {
+        self.render_with_fill(None, Some(snaps), window)
     }
 
     /// Renders the card with the primary button fill.
@@ -195,12 +212,23 @@ impl ConfirmModal<'_> {
         cancel_label: &'static str,
         window: Option<&Window>,
     ) -> Stateful<Div> {
-        self.render_with_fill(Some(cancel_label), window)
+        self.render_with_fill(Some(cancel_label), None, window)
+    }
+
+    /// Renders the card with the primary button fill and separate harness snapshot IDs.
+    pub(crate) fn render_primary_with_snapshots(
+        self,
+        cancel_label: &'static str,
+        snaps: ConfirmSnapshots,
+        window: Option<&Window>,
+    ) -> Stateful<Div> {
+        self.render_with_fill(Some(cancel_label), Some(snaps), window)
     }
 
     fn render_with_fill(
         self,
         primary_cancel: Option<&'static str>,
+        snaps: Option<ConfirmSnapshots>,
         window: Option<&Window>,
     ) -> Stateful<Div> {
         let Self {
@@ -210,6 +238,17 @@ impl ConfirmModal<'_> {
             writable,
             ..
         } = self;
+        let dialog_parent = snaps.is_none().then_some(ids.dialog);
+        let close_parent = snaps.is_none().then_some(ids.close);
+        let (dialog_snap, close_snap, cancel_snap, confirm_snap) = match snaps {
+            Some(snaps) => (snaps.dialog, snaps.close, snaps.cancel, snaps.confirm),
+            None => (
+                ui::snap_id!("{}", ids.dialog),
+                ui::snap_id!("{}", ids.close),
+                ui::snap_id!("{}", ids.cancel),
+                ui::snap_id!("{}", ids.confirm),
+            ),
+        };
         let focused = |handle: &FocusHandle| window.is_some_and(|window| handle.is_focused(window));
         let (fallback_cancel, close_label) =
             crate::settings_modal::i18n::confirmation_labels(self.language);
@@ -248,7 +287,7 @@ impl ConfirmModal<'_> {
         let surface = panel_bg.blend(secondary);
         let close = div()
             .id(ids.close)
-            .snapshot(ids.close, Some(ids.dialog))
+            .snapshot(close_snap, dialog_parent)
             .snapshot_text(close_label)
             .snapshot_focused(focused(&focus.close))
             .track_focus(&focus.close)
@@ -269,14 +308,14 @@ impl ConfirmModal<'_> {
             .on_click(click(&self.dismiss))
             .child(
                 svg()
-                    .snapshot(ids.close_icon, Some(ids.close))
+                    .snapshot(ids.close_icon, close_parent)
                     .data(icons::CLOSE.svg.as_bytes())
                     .size(px(20.0))
                     .flex_shrink(0.0)
                     .text_color(palette.text_secondary),
             );
         let heading = div()
-            .snapshot(ids.title, Some(ids.dialog))
+            .snapshot(ids.title, dialog_parent)
             .snapshot_text(self.title.clone())
             .flex_shrink(0.0)
             .mr(px(24.0))
@@ -286,7 +325,7 @@ impl ConfirmModal<'_> {
             .font_weight(FontWeight::SEMIBOLD)
             .child(self.title.clone());
         let content = div()
-            .snapshot(ids.description, Some(ids.dialog))
+            .snapshot(ids.description, dialog_parent)
             .snapshot_text(self.description.clone())
             .text_size(px(14.0))
             .line_height(px(22.0))
@@ -294,31 +333,32 @@ impl ConfirmModal<'_> {
         let body = self
             .scroll
             .viewport(content, self.entity)
-            .snapshot(ids.body, Some(ids.dialog))
+            .snapshot(ids.body, dialog_parent)
             .snapshot_text(self.description);
 
-        let footer_button = |id: &'static str, label: &'static str, handle: &FocusHandle| {
-            div()
-                .id(id)
-                .snapshot(id, Some(ids.dialog))
-                .snapshot_text(label)
-                .snapshot_focused(focused(handle))
-                .track_focus(handle)
-                .flex()
-                .flex_shrink(0.0)
-                .items_center()
-                .justify_center()
-                .h(px(28.0))
-                .px(px(12.0))
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(border)
-                .text_size(px(TYPOGRAPHY.font_xs_px))
-                .line_height(px(20.0))
-                .font_weight(FontWeight::MEDIUM)
-                .child(label)
-        };
-        let cancel = footer_button(ids.cancel, cancel_label, &focus.cancel)
+        let footer_button =
+            |id: &'static str, snap: SnapshotId, label: &'static str, handle: &FocusHandle| {
+                div()
+                    .id(id)
+                    .snapshot(snap, dialog_parent)
+                    .snapshot_text(label)
+                    .snapshot_focused(focused(handle))
+                    .track_focus(handle)
+                    .flex()
+                    .flex_shrink(0.0)
+                    .items_center()
+                    .justify_center()
+                    .h(px(28.0))
+                    .px(px(12.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(border)
+                    .text_size(px(TYPOGRAPHY.font_xs_px))
+                    .line_height(px(20.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(label)
+            };
+        let cancel = footer_button(ids.cancel, cancel_snap, cancel_label, &focus.cancel)
             .tab_index(0)
             .bg(surface)
             .text_color(palette.text_primary)
@@ -328,9 +368,14 @@ impl ConfirmModal<'_> {
             .on_click(click(&self.dismiss));
         // The confirm button keeps its focus handle in a read-only workspace, so the keys stay
         // inside a confirmation whose workspace turns read-only while it is open.
-        let confirm = footer_button(ids.confirm, self.confirm_label, &focus.confirm)
-            .bg(confirm_fill)
-            .text_color(ui::white());
+        let confirm = footer_button(
+            ids.confirm,
+            confirm_snap,
+            self.confirm_label,
+            &focus.confirm,
+        )
+        .bg(confirm_fill)
+        .text_color(ui::white());
         let confirm = if writable {
             confirm
                 .tab_index(0)
@@ -356,7 +401,7 @@ impl ConfirmModal<'_> {
         let max_height = (height - 32.0).max(0.0);
         let mut card = div()
             .id(ids.dialog)
-            .snapshot(ids.dialog, Some("desktop.shell.root"))
+            .snapshot(dialog_snap, Some("desktop.shell.root"))
             .snapshot_text(self.title)
             .relative()
             .w(px((width - 20.0).clamp(0.0, 480.0)))

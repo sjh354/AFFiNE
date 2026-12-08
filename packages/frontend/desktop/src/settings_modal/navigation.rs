@@ -9,7 +9,7 @@ use super::{
     MODAL_ID, Page, SettingsModal,
     account_page::AccountCard,
     billing_page::BillingPages,
-    controls::{FocusStops, ScrollRegion, button, focus_stop, scroll_area},
+    controls::{FocusStops, ScrollRegion, button, focus_stop, scroll_area_snap},
     i18n::{billing_strings, strings_for},
     workspace_profile::{WorkspaceAvatar, workspace_avatar},
 };
@@ -144,7 +144,7 @@ impl SettingsModal {
             .child(div().min_w_0().truncate().child(label))
         };
         let nav = div()
-            .snapshot("desktop.settings.navigation", Some(MODAL_ID))
+            .snapshot(ui::snap_id!("desktop.settings.navigation"), Some(MODAL_ID))
             .flex()
             .flex_col()
             .flex_shrink(0.0)
@@ -218,7 +218,15 @@ impl SettingsModal {
             nav.w(px(width))
                 .pt(px(20.0))
                 .on_scroll(scroll.scroll_handler())
-                .child(scroll_area("desktop.settings.navigation.scroll", scroll, body).flex_1())
+                .child(
+                    scroll_area_snap(
+                        "settings-nav-scroll",
+                        ui::snap_id!("desktop.settings.navigation.scroll"),
+                        scroll,
+                        body,
+                    )
+                    .flex_1(),
+                )
         } else {
             let tabs: &[Page] = if is_cloud {
                 &Page::ALL_CLOUD
@@ -261,7 +269,10 @@ impl SettingsModal {
 
 fn workspace_header(name: &str, avatar: WorkspaceAvatar, palette: DesktopPalette) -> Div {
     div()
-        .snapshot("desktop.settings.navigation.workspace", Some(MODAL_ID))
+        .snapshot(
+            ui::snap_id!("desktop.settings.navigation.workspace"),
+            Some(MODAL_ID),
+        )
         .snapshot_text(name.to_owned())
         .px(px(8.0))
         .flex()

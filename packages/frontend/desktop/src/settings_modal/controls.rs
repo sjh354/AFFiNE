@@ -82,9 +82,18 @@ impl ScrollRegion {
 }
 
 pub(super) fn scroll_area(id: &'static str, region: &ScrollRegion, body: Div) -> Stateful<Div> {
+    scroll_area_snap(id, ui::snap_id!("{id}"), region, body)
+}
+
+pub(super) fn scroll_area_snap(
+    id: &'static str,
+    snap: ui::SnapshotId,
+    region: &ScrollRegion,
+    body: Div,
+) -> Stateful<Div> {
     div()
         .id(id)
-        .snapshot(ui::snap_id!("{id}"), Some(MODAL_ID))
+        .snapshot(snap, Some(MODAL_ID))
         .flex()
         .flex_col()
         .min_h_0()
@@ -326,16 +335,17 @@ pub(super) fn picker<T, C, F>(
 ) -> impl IntoElement + use<T, C, F>
 where
     T: Copy + PartialEq + 'static,
-    C: IntoIterator<Item = (&'static str, &'static str, T)>,
+    C: IntoIterator<Item = (&'static str, ui::SnapshotId, &'static str, T)>,
     F: Fn(&mut DesktopAppState, T) + Copy + 'static,
 {
     let items = choices
         .into_iter()
-        .map(|(id, label, value)| {
+        .map(|(id, snap, label, value)| {
             let focus = focus_stop(id, stops, window, app);
             let shell: WeakEntity<DesktopShellView> = shell.downgrade();
             SwitchItem {
                 id,
+                snap,
                 label,
                 selected: selected == value,
                 focus: Some(focus),
@@ -393,6 +403,7 @@ pub(crate) fn page_width_picker(
         });
         SwitchItem {
             id,
+            snap: ui::snap_id!("{id}"),
             label,
             selected: (width == PageWidth::Full) == full_width,
             focus: None,
@@ -535,6 +546,7 @@ const PROPERTY_SWITCH: SwitchMetrics = SwitchMetrics {
 
 struct SwitchItem {
     id: &'static str,
+    snap: ui::SnapshotId,
     label: &'static str,
     selected: bool,
     focus: Option<FocusStop>,
@@ -615,7 +627,7 @@ impl RenderOnce for SwitchGroup {
                 let key_stop = item.focus.clone();
                 let mut option = div()
                     .id(item.id)
-                    .snapshot(ui::snap_id!("{}", item.id), parent)
+                    .snapshot(item.snap, parent)
                     .group(SWITCH_GROUP)
                     .relative()
                     .flex()
