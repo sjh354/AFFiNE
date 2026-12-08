@@ -333,3 +333,39 @@ fn semantic_color_equality_keeps_default_single_swatches_clean_with_zero_overrid
             .is_empty()
     );
 }
+
+#[test]
+fn single_string_hex_color_case_folds_without_affecting_non_color_strings() {
+    let mut settings = EdgelessDefaults::default();
+    settings.highlighter.color = EdgelessColor::single("#84CFFF4D");
+    assert_eq!(settings, EdgelessDefaults::default());
+    assert_eq!(settings.diff_json(), json!({}));
+    assert!(
+        settings
+            .creation_overrides(EdgelessPropsKey::Highlighter, &[])
+            .is_empty()
+    );
+
+    let cases = [
+        ("#84cfff4d", "#84CFFF4D", true),
+        ("#abc", "#ABC", true),
+        ("#abcd", "#ABCD", true),
+        ("#fcd34d", "#FCD34D", true),
+        ("transparent", "TRANSPARENT", true),
+        (
+            "blocksuite:surface:Inter",
+            "blocksuite:surface:inter",
+            false,
+        ),
+        ("General", "general", false),
+        ("#12345", "#12345a", false),
+        ("#zzzzzz", "#ZZZZZZ", false),
+    ];
+    for (lhs, rhs, expected) in cases {
+        assert_eq!(
+            wire::same(&json!(lhs), &json!(rhs)),
+            expected,
+            "wire::same({lhs:?}, {rhs:?})"
+        );
+    }
+}

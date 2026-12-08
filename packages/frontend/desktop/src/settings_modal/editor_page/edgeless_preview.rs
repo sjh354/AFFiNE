@@ -717,21 +717,31 @@ pub(super) fn connector_preview(
     .absolute()
     .inset_0();
 
-    let badge = div()
-        .px(px(6.0))
-        .py(px(1.0))
-        .rounded(px(4.0))
-        .bg(palette.bg_surface)
-        .border_1()
-        .border_color(palette.border)
+    let size_ratio = ((conn.label_style.font_size as f32 - 16.0) / 48.0).clamp(0.0, 1.0);
+    let preview_size = 10.0 + size_ratio * 8.0;
+    let label = div()
         .font_family(font_family_label(conn.label_style.font_family))
-        .text_size(px(11.0))
+        .text_size(px(preview_size))
         .font_weight(ui_font_weight(conn.label_style.font_weight))
         .text_color(label_color)
         .when(conn.label_style.font_style == FontStyle::Italic, |el| {
             el.italic()
         })
         .child(t.connector_label);
+    let badge = align_flex(
+        div()
+            .w(px(112.0))
+            .px(px(6.0))
+            .py(px(2.0))
+            .rounded(px(4.0))
+            .bg(palette.bg_surface)
+            .border_1()
+            .border_color(palette.border)
+            .overflow_hidden()
+            .flex(),
+        conn.label_style.text_align,
+    )
+    .child(label);
 
     preview_stage(
         palette,

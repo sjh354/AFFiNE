@@ -74,9 +74,19 @@ fn color_pair(value: &Value) -> Option<(&str, &str)> {
     }
 }
 
+fn is_css_color_string(s: &str) -> bool {
+    if s.eq_ignore_ascii_case("transparent") {
+        return true;
+    }
+    let Some(hex) = s.strip_prefix('#') else {
+        return false;
+    };
+    matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// Equal as wire values: numbers compare by value (`2 == 2.0`), and color leaves compare
-/// semantically by case-insensitive `(dark, light)` pair so a single string equals an
-/// identical `{ dark, light }` pair.
+/// semantically by case-insensitive `(dark, light)` pair or CSS hex/`transparent` string so
+/// a single string equals an identical `{ dark, light }` pair or differently cased hex color.
 pub(super) fn same(a: &Value, b: &Value) -> bool {
     if (is_color_object(a) || is_color_object(b))
         && let (Some((ad, al)), Some((bd, bl))) = (color_pair(a), color_pair(b))
@@ -85,6 +95,13 @@ pub(super) fn same(a: &Value, b: &Value) -> bool {
     }
     match (a, b) {
         (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
+        (Value::String(x), Value::String(y)) => {
+            if is_css_color_string(x) && is_css_color_string(y) {
+                x.eq_ignore_ascii_case(y)
+            } else {
+                x == y
+            }
+        }
         (Value::Object(x), Value::Object(y)) => {
             x.len() == y.len()
                 && x.iter()
