@@ -14,6 +14,7 @@ use crate::{
         ConfirmAction, ConfirmFocus, ConfirmIds, ConfirmKey, ConfirmModal, OverlayScroll,
         confirm_key, float_confirm,
     },
+    views_extra::register_explorer_modal,
     workbench::DesktopShellView,
 };
 
@@ -54,10 +55,10 @@ impl TrashPrompt {
         if ids.is_empty() {
             return;
         }
-        let writable = window
-            .root::<DesktopShellView>()
-            .flatten()
-            .is_some_and(|shell| !shell.read(app).state.store.is_readonly_sqlite());
+        let shell = window.root::<DesktopShellView>().flatten();
+        let writable = shell
+            .as_ref()
+            .is_some_and(|shell| !shell.read(app).is_workspace_readonly());
         let focus = prompt.update(app, |prompt, cx| {
             prompt.ids = ids;
             prompt.opener = opener;
@@ -65,6 +66,19 @@ impl TrashPrompt {
             cx.notify();
             prompt.buttons.initial(writable).clone()
         });
+        if let Some(shell) = shell {
+            let workspace = shell.read(app).state.store.active_workspace().id.clone();
+            let weak = prompt.downgrade();
+            register_explorer_modal(
+                &shell,
+                prompt.entity_id(),
+                move |shell, app| {
+                    let open = !weak.upgrade()?.read(app).ids.is_empty();
+                    open.then(|| shell.state.store.active_workspace().id == workspace)
+                },
+                app,
+            );
+        }
         window.focus(&focus, app);
     }
 }
@@ -93,7 +107,7 @@ fn confirm(
     window: &mut Window,
     app: &mut App,
 ) {
-    if shell.read(app).state.store.is_readonly_sqlite() {
+    if shell.read(app).is_workspace_readonly() {
         return;
     }
     let ids = prompt.read(app).ids.clone();
@@ -118,7 +132,7 @@ fn trap_keys(
     window: &mut Window,
     app: &mut App,
 ) {
-    let writable = !shell.read(app).state.store.is_readonly_sqlite();
+    let writable = !shell.read(app).is_workspace_readonly();
     let buttons = prompt.read(app).buttons.clone();
     match confirm_key(&buttons, writable, event, window, app) {
         Some(ConfirmKey::Dismiss) => close(prompt, shell, window, app),
@@ -189,7 +203,7 @@ pub(in crate::views_extra) fn render_trash_prompt(
         description: description.into(),
         confirm_label: t.delete,
         language,
-        writable: !shell.read(app).state.store.is_readonly_sqlite(),
+        writable: !shell.read(app).is_workspace_readonly(),
         focus: &state.buttons,
         scroll: &state.scroll,
         entity: shell.entity_id(),

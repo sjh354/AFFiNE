@@ -18,6 +18,7 @@ use crate::{
         confirm_key, float_confirm,
     },
     split_view::DesktopRoute,
+    views_extra::register_explorer_modal,
 };
 
 pub(super) struct CollectionCreate {
@@ -45,13 +46,24 @@ impl CollectionCreate {
         )
     }
 
-    fn open(prompt: &Entity<Self>, id: String, mode: DocMode, window: &mut Window, app: &mut App) {
+    fn open(controls: &Controls, id: String, mode: DocMode, window: &mut Window, app: &mut App) {
+        let prompt = &controls.collection_create;
         let focus = prompt.update(app, |prompt, cx| {
             prompt.pending = Some((id, mode));
             prompt.scroll = OverlayScroll::default();
             cx.notify();
             prompt.buttons.initial(true).clone()
         });
+        let (weak, location) = (prompt.downgrade(), controls.location.clone());
+        register_explorer_modal(
+            &controls.shell,
+            prompt.entity_id(),
+            move |shell, app| {
+                weak.upgrade()?.read(app).pending.as_ref()?;
+                Some(location.pane_index(shell).is_some())
+            },
+            app,
+        );
         window.focus(&focus, app);
     }
 }
@@ -81,14 +93,14 @@ impl Controls {
                 cx.notify();
             });
             let shell = this.shell.read(app);
-            if shell.state.store.is_readonly_sqlite() {
+            if shell.is_workspace_readonly() {
                 return;
             }
             let mode =
                 mode.unwrap_or_else(|| crate::settings_modal::new_doc_default_mode(&shell.state));
             if let Some(id) = &collection {
                 if this.location.pane_index(shell).is_some() {
-                    CollectionCreate::open(&this.collection_create, id.clone(), mode, window, app);
+                    CollectionCreate::open(&this, id.clone(), mode, window, app);
                 }
                 return;
             }
@@ -124,7 +136,7 @@ fn finish(
         let Some(index) = controls.location.pane_index(shell) else {
             return;
         };
-        if shell.state.store.is_readonly_sqlite() {
+        if shell.is_workspace_readonly() {
             return;
         }
         shell.sync_editors(cx);

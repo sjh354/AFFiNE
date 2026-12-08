@@ -118,10 +118,19 @@ impl DesktopShellView {
     ) {
         use affine_store::directory::DocMode;
 
+        let readonly = self.is_workspace_readonly();
         let navigated = match command {
-            QuickCommandId::NewPage => !self.state.create_new_doc(DocMode::Page).is_empty(),
-            QuickCommandId::NewEdgeless => !self.state.create_new_doc(DocMode::Edgeless).is_empty(),
-            QuickCommandId::OpenTodayJournal => !self.state.open_today_journal().is_empty(),
+            QuickCommandId::NewPage => {
+                !readonly && !self.state.create_new_doc(DocMode::Page).is_empty()
+            }
+            QuickCommandId::NewEdgeless => {
+                !readonly && !self.state.create_new_doc(DocMode::Edgeless).is_empty()
+            }
+            // A read-only workspace opens the journal of today only when it exists.
+            QuickCommandId::OpenTodayJournal => {
+                (!readonly || self.state.journal_doc_id(&self.state.today_date).is_some())
+                    && !self.state.open_today_journal().is_empty()
+            }
             QuickCommandId::ColorMode(mode) => {
                 let before = (self.state.default_doc_mode, self.state.theme_preference);
                 self.state.set_theme_preference(mode);

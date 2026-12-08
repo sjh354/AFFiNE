@@ -184,13 +184,14 @@ impl DesktopShellView {
         let previous_rows = self.sidebar_rows.row_count();
         let t = crate::i18n::workbench(&self.state.display_language);
         let switch = !self.tab_strip_has_sidebar_switch();
+        let readonly = self.is_workspace_readonly();
         let prefs_path = self.state.prefs_path.as_deref();
         let sidebar = &mut self.state.sidebar;
         let rows = &mut self.sidebar_rows;
         let store = &self.state.store;
         let element = render_sidebar(
             sidebar,
-            switch,
+            (switch, readonly),
             store,
             &self.cloud,
             prefs_path,
@@ -209,7 +210,7 @@ impl DesktopShellView {
             sidebar.scroll_y = 0.0;
             return render_sidebar(
                 sidebar,
-                switch,
+                (switch, readonly),
                 store,
                 &self.cloud,
                 prefs_path,
@@ -229,7 +230,7 @@ impl DesktopShellView {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_sidebar(
     sidebar: &mut SidebarState,
-    switch: bool,
+    (switch, readonly): (bool, bool),
     store: &DesktopDocStore,
     cloud: &crate::cloud::DesktopCloudState,
     prefs_path: Option<&std::path::Path>,
@@ -278,7 +279,7 @@ pub(crate) fn render_sidebar(
         .child(workspace_header(
             sidebar, switch, store, cloud, prefs_path, t, palette, cx,
         ))
-        .child(quick_actions(sidebar, store, t, palette, cx))
+        .child(quick_actions(sidebar, readonly, t, palette, cx))
         .children(routes.map(|(route, icon, selected)| {
             let (id, label) = match route {
                 DesktopRoute::AllDocs => ("desktop.sidebar.all_docs", t.all_docs),
@@ -370,13 +371,7 @@ pub(crate) fn render_sidebar(
         .child(header)
         .child(body)
         .child(footer)
-        .children(tree_popup(
-            sidebar,
-            store.is_readonly_sqlite(),
-            t,
-            palette,
-            cx,
-        ))
+        .children(tree_popup(sidebar, readonly, t, palette, cx))
         .children(link_picker(sidebar, store, t, palette, cx));
     ViewElement::new(SidebarPanel { width, panel })
 }

@@ -26,9 +26,71 @@ pub(crate) use trash::{
     render_trash_view,
 };
 
-use ui::{Div, ElementId, InteractiveElement, ParentElement, Stateful, Styled, div, px, svg};
+use std::collections::HashMap;
+
+use ui::{
+    App, Context, Div, ElementId, Entity, EntityId, Global, InteractiveElement, ParentElement,
+    Stateful, Styled, WeakEntity, div, px, svg,
+};
 
 use crate::{DesktopPalette, split_view::DesktopRoute, workbench::DesktopShellView};
+
+/// Tells if one explorer modal over the whole window shows. `None` means that the modal closed or
+/// that its state is gone, and the registry then forgets the probe.
+type ModalProbe = Box<dyn Fn(&DesktopShellView, &App) -> Option<bool>>;
+
+/// The open explorer modals of each shell, by the entity of the modal state. The workbench keys
+/// and the new document commands stop while one of them shows.
+#[derive(Default)]
+struct ExplorerModals(
+    HashMap<EntityId, (WeakEntity<DesktopShellView>, HashMap<EntityId, ModalProbe>)>,
+);
+
+impl Global for ExplorerModals {}
+
+/// Records the open modal `modal` over the window of `shell`. It also forgets the modals of the
+/// shells that are gone.
+fn register_explorer_modal(
+    shell: &Entity<DesktopShellView>,
+    modal: EntityId,
+    probe: impl Fn(&DesktopShellView, &App) -> Option<bool> + 'static,
+    app: &mut App,
+) {
+    let modals = &mut app.default_global::<ExplorerModals>().0;
+    modals.retain(|_, (owner, _)| owner.upgrade().is_some());
+    modals
+        .entry(shell.entity_id())
+        .or_insert_with(|| (shell.downgrade(), HashMap::new()))
+        .1
+        .insert(modal, Box::new(probe));
+}
+
+/// Whether an explorer modal over the whole window (`Save as New Collection`, the collection
+/// `New doc` confirmation, or `Delete doc?`) shows in a visible pane of `shell`.
+pub(crate) fn has_active_explorer_modal(
+    shell: &DesktopShellView,
+    cx: &mut Context<DesktopShellView>,
+) -> bool {
+    if !cx.has_global::<ExplorerModals>() {
+        return false;
+    }
+    let shell_id = cx.entity_id();
+    let Some((owner, mut probes)) = cx.global_mut::<ExplorerModals>().0.remove(&shell_id) else {
+        return false;
+    };
+    let mut shows = false;
+    probes.retain(|_, probe| {
+        probe(shell, cx)
+            .inspect(|visible| shows |= visible)
+            .is_some()
+    });
+    if !probes.is_empty() {
+        cx.global_mut::<ExplorerModals>()
+            .0
+            .insert(shell_id, (owner, probes));
+    }
+    shows
+}
 
 #[derive(Clone)]
 struct PaneLocation {

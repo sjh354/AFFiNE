@@ -61,7 +61,10 @@ impl DesktopShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.cloud.dialog.is_some() || crate::cloud::has_collab_overlay(self) {
+        if self.cloud.dialog.is_some()
+            || crate::cloud::has_collab_overlay(self)
+            || crate::views_extra::has_active_explorer_modal(self, cx)
+        {
             return;
         }
         if self.header_overlay.is_some() {
@@ -88,8 +91,10 @@ impl DesktopShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.has_blocking_modal()
+        if self.is_workspace_readonly()
+            || self.has_blocking_modal()
             || crate::views_extra::has_active_trash_confirm(self, cx)
+            || crate::views_extra::has_active_explorer_modal(self, cx)
             || self.title_edit.is_some()
             || self.page_header_overlay.is_some()
             || self.editor_host.edgeless_capture_stage(cx).is_some()
@@ -121,6 +126,166 @@ mod tests {
     use ui::{point, px};
 
     use crate::workbench::interaction_tests::Workbench;
+
+    #[test]
+    fn cloud_readonly_and_write_fenced_workspaces_create_no_doc_from_any_entry() {
+        use std::sync::{Arc, Mutex};
+
+        use affine_client::{AccountAccess, remote::RemoteWorkspace};
+        use affine_store::{AccountScope, directory::DocMode};
+        use ui_tokens::ThemeMode;
+
+        use crate::{
+            DesktopAppState, WorkspaceKind,
+            cloud::CloudBinding,
+            doc_store::{PendingUpdates, SessionWriter},
+            quick_search::QuickCommandId,
+            workbench::StoredWorkspaces,
+        };
+
+        const TIME: i64 = 1_796_385_600_000;
+        const REMOTE: &str = "remote-ws";
+        // (read-only server role, write fence)
+        for (read_only, fenced) in [(true, false), (false, true)] {
+            let label = format!("read_only={read_only} fenced={fenced}");
+            let (mut state, mut sessions) = DesktopAppState::open_local(
+                &StoredWorkspaces::new(),
+                ThemeMode::Light,
+                "2026-12-08",
+                TIME,
+            )
+            .expect("open workspace");
+            // The new workspace has a journal of its first day: move today one day on.
+            state.today_date = "2026-12-09".into();
+            let workspace = state.store.active_workspace().id.clone();
+            let index = sessions
+                .iter()
+                .position(|(id, _)| id == &workspace)
+                .expect("active session");
+            let session = Arc::new(Mutex::new(sessions.swap_remove(index).1));
+            let editor_updates = PendingUpdates::default();
+            state.store.bind_writer(SessionWriter::new(
+                &workspace,
+                session.clone(),
+                editor_updates.clone(),
+                TIME,
+            ));
+            state.store.workspaces[state.store.active_workspace_idx].kind = WorkspaceKind::Cloud;
+            let scope = AccountScope {
+                origin: "https://example.com".parse().expect("origin"),
+                user_id: "reader".into(),
+            };
+            let app = Workbench::with_state(state, 1280, 800);
+            let set_readonly = |readonly: bool| {
+                app.shell(|view, _, _| {
+                    if let Some(account) = view.cloud.accounts.get_mut(&scope) {
+                        account.workspaces[0].read_only = readonly && read_only;
+                    }
+                    view.cloud.set_workspace_write_fenced(
+                        scope.clone(),
+                        REMOTE.into(),
+                        readonly && fenced,
+                    );
+                    assert_eq!(view.is_workspace_readonly(), readonly);
+                    assert!(!view.state.store.is_readonly_sqlite());
+                })
+            };
+            let primary = app.shell(|view, _, cx| {
+                view.cloud.active_scope = Some(scope.clone());
+                view.cloud
+                    .access
+                    .insert(scope.clone(), AccountAccess::Active);
+                view.cloud
+                    .accounts
+                    .entry(scope.clone())
+                    .or_default()
+                    .workspaces
+                    .push(RemoteWorkspace {
+                        id: REMOTE.into(),
+                        name: "Team Cloud".into(),
+                        read_only,
+                    });
+                view.cloud.binding = Some(CloudBinding {
+                    scope: scope.clone(),
+                    remote_id: REMOTE.into(),
+                    shell_id: workspace.clone(),
+                    session: session.clone(),
+                    editor_updates: editor_updates.clone(),
+                    doc_id: None,
+                    collaborators: Vec::new(),
+                    #[cfg(target_arch = "wasm32")]
+                    web_root_revision: None,
+                    #[cfg(target_arch = "wasm32")]
+                    web_doc_revisions: Default::default(),
+                });
+                cx.notify();
+                if cx.platform_info().is_mac() {
+                    "cmd-n"
+                } else {
+                    "ctrl-n"
+                }
+            });
+            set_readonly(true);
+            let _ = session.lock().expect("lock").drain_persist_updates();
+            let snapshot = || {
+                app.shell(|view, _, _| {
+                    (
+                        view.state.store.visible_docs().len(),
+                        view.state.split.active().active_route().clone(),
+                        view.state
+                            .journal_doc_id(&view.state.today_date)
+                            .map(str::to_owned),
+                    )
+                })
+            };
+            let before = snapshot();
+            assert_eq!(before.2, None, "{label}: no journal of today yet");
+            app.key(primary);
+            app.shell(|view, window, cx| {
+                for mode in [DocMode::Page, DocMode::Edgeless] {
+                    view.create_new_doc_in_mode(mode, window, cx);
+                }
+                for command in [
+                    QuickCommandId::NewPage,
+                    QuickCommandId::NewEdgeless,
+                    QuickCommandId::OpenTodayJournal,
+                ] {
+                    view.run_search_command(command, window, cx);
+                }
+            });
+            assert_eq!(snapshot(), before, "{label}");
+            assert!(
+                session
+                    .lock()
+                    .expect("lock")
+                    .drain_persist_updates()
+                    .is_empty(),
+                "{label}: zero writes"
+            );
+
+            // The journal of today that a writable workspace made still opens read-only.
+            set_readonly(false);
+            let journal = app.shell(|view, window, cx| {
+                view.run_search_command(QuickCommandId::OpenTodayJournal, window, cx);
+                view.state.navigate_active_pane(before.1.clone());
+                view.state
+                    .journal_doc_id(&view.state.today_date)
+                    .expect("journal of today")
+                    .to_owned()
+            });
+            set_readonly(true);
+            let docs = snapshot().0;
+            app.shell(|view, window, cx| {
+                view.run_search_command(QuickCommandId::OpenTodayJournal, window, cx);
+                assert_eq!(
+                    view.state.split.active().active_route().doc_id(),
+                    Some(journal.as_str()),
+                    "{label}"
+                );
+                assert_eq!(view.state.store.visible_docs().len(), docs, "{label}");
+            });
+        }
+    }
 
     #[test]
     fn escape_closes_sidebar_menus_after_higher_dialogs_and_keeps_the_editor_selection() {

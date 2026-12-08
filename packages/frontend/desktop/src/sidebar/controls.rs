@@ -338,12 +338,11 @@ fn workspace_list(
 
 pub(super) fn quick_actions(
     sidebar: &SidebarState,
-    store: &DesktopDocStore,
+    readonly: bool,
     t: &'static WorkbenchStrings,
     palette: DesktopPalette,
     cx: &Context<DesktopShellView>,
 ) -> impl IntoElement + use<> {
-    let readonly = store.is_readonly_sqlite();
     let menu_open = matches!(sidebar.popup, Some(Popup::NewDoc)) && !readonly;
     let trigger_bounds = menu_open.then(PopupTriggerBounds::default);
     let add = div()
@@ -360,6 +359,9 @@ pub(super) fn quick_actions(
                 !readonly,
                 |el| {
                     el.on_click(cx.listener(|this, _, window, cx| {
+                        if this.is_workspace_readonly() {
+                            return;
+                        }
                         this.state
                             .create_new_doc(crate::settings_modal::new_doc_default_mode(
                                 &this.state,
@@ -454,7 +456,9 @@ fn new_doc_menu(
                 .snapshot_text(label)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.state.sidebar.dismiss_popups();
-                    this.state.create_new_doc(mode);
+                    if !this.is_workspace_readonly() {
+                        this.state.create_new_doc(mode);
+                    }
                     close_drawer(&mut this.state.sidebar, window);
                     cx.notify();
                 }))

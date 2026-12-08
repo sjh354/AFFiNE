@@ -16,7 +16,9 @@ use affine_store::workspace_db::CollectionFilter;
 
 use super::{Controls, text_field::TextField};
 use crate::{
-    DesktopFlexExt as _, DesktopPalette, views_extra::button_with_fill, workbench::DesktopShellView,
+    DesktopFlexExt as _, DesktopPalette,
+    views_extra::{button_with_fill, register_explorer_modal},
+    workbench::DesktopShellView,
 };
 
 const DIALOG: &str = "desktop.explorer.save_filters";
@@ -129,7 +131,7 @@ impl Controls {
         if self.shell.read(app).is_workspace_readonly() {
             return;
         }
-        self.filters.update(app, |filters, cx| {
+        let opened = self.filters.update(app, |filters, cx| {
             if filters.filters.is_some() {
                 filters.saving = Some(String::new());
                 filters.saves += 1;
@@ -137,7 +139,20 @@ impl Controls {
                 filters.save_error = None;
                 cx.notify();
             }
+            filters.saving.is_some()
         });
+        if opened {
+            let (filters, location) = (self.filters.downgrade(), self.location.clone());
+            register_explorer_modal(
+                &self.shell,
+                self.filters.entity_id(),
+                move |shell, app| {
+                    filters.upgrade()?.read(app).saving.as_ref()?;
+                    Some(location.pane_index(shell).is_some())
+                },
+                app,
+            );
+        }
     }
 
     fn close_save_filters(&self, window: &mut Window, app: &mut App) {
@@ -503,5 +518,129 @@ mod tests {
         });
         let record = app.update(|cx| shell.read(cx).state.store.collection_record(&pending));
         assert_eq!(record.map(|r| r.name), Some("Boards".to_owned()));
+    }
+
+    #[test]
+    fn explorer_modals_stop_workbench_keys_and_new_docs_in_any_visible_pane() {
+        use affine_store::directory::DocMode;
+
+        use crate::{
+            DesktopRoute,
+            views_extra::{docs_explorer::tests::ExplorerShell, has_active_explorer_modal},
+        };
+
+        type Open = fn(&ExplorerShell);
+        let open_save: Open = |shell| {
+            shell.click("desktop.explorer.pinned.add");
+            shell.click("desktop.explorer.pinned.filter");
+            shell.key("escape");
+            shell.click("desktop.explorer.filters.save");
+        };
+        let open_create: Open = |shell| shell.click("desktop.explorer.new_doc");
+        let open_trash: Open = |shell| {
+            shell.click("desktop.explorer.select");
+            let row = shell.update(|_, window, _| {
+                let snapshot = window.frame_snapshot();
+                let mut rows: Vec<&String> = snapshot
+                    .elements
+                    .keys()
+                    .filter(|key| key.starts_with("desktop.list.doc."))
+                    .collect();
+                rows.sort();
+                rows.first()
+                    .map(|row| row.to_string())
+                    .expect("a document row")
+            });
+            shell.click(&row);
+            shell.click("desktop.explorer.trash");
+        };
+        // (modal, opener, collection route, the key that closes it, documents that it adds)
+        let cases: [(&str, Open, bool, &'static str, usize); 3] = [
+            (DIALOG, open_save, false, "escape", 0),
+            (
+                "desktop.explorer.collection_create",
+                open_create,
+                true,
+                "enter",
+                1,
+            ),
+            ("desktop.trash_prompt", open_trash, false, "escape", 0),
+        ];
+        for (dialog, open, collection, close, added) in cases {
+            let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+            let doc = state.store.visible_docs()[0].id.clone();
+            let route = if collection {
+                let id = state
+                    .store
+                    .save_filters_as_collection("Boards", sample_filters())
+                    .expect("collection");
+                DesktopRoute::Collection(id)
+            } else {
+                DesktopRoute::AllDocs
+            };
+            let shell = ExplorerShell::open(1400, 800, state);
+            let primary = shell.update(|view, _, cx| {
+                view.state.navigate_active_pane(route.clone());
+                view.state.open_doc_in_split(&doc);
+                view.state.split.focus_pane(0);
+                cx.notify();
+                if cx.platform_info().is_mac() {
+                    ["cmd-n", "cmd-k"]
+                } else {
+                    ["ctrl-n", "ctrl-k"]
+                }
+            });
+            shell.window.request_frame();
+            open(&shell);
+            assert!(shell.contains(dialog), "{dialog}");
+            let snapshot = |shell: &ExplorerShell| {
+                shell.update(|view, _, _| {
+                    (
+                        view.state.store.visible_docs().len(),
+                        view.state.split.panes[0].active_route().clone(),
+                        view.state.split.panes[1].active_route().clone(),
+                    )
+                })
+            };
+            let before = snapshot(&shell);
+            for key in primary {
+                shell.key(key);
+                assert_eq!(snapshot(&shell), before, "{dialog} {key}");
+                shell.update(|view, _, _| assert!(!view.state.quick_search.open, "{dialog}"));
+            }
+            for active in [0, 1] {
+                shell.update(|view, window, cx| {
+                    view.state.split.focus_pane(active);
+                    assert!(has_active_explorer_modal(view, cx), "{dialog} {active}");
+                    view.create_new_doc_in_mode(DocMode::Page, window, cx);
+                });
+                assert_eq!(snapshot(&shell), before, "{dialog} {active}");
+            }
+            shell.update(|view, _, cx| {
+                view.state.split.focus_pane(0);
+                cx.notify();
+            });
+            shell.window.request_frame();
+            shell.key(close);
+            assert!(!shell.contains(dialog), "{dialog} {close}");
+            shell.update(|view, _, cx| {
+                assert!(!has_active_explorer_modal(view, cx), "{dialog}");
+                assert_eq!(view.state.store.visible_docs().len(), before.0 + added);
+            });
+        }
+
+        // A modal of a route that its pane left no longer stops the keys.
+        let shell = ExplorerShell::open(
+            1400,
+            800,
+            DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02"),
+        );
+        open_save(&shell);
+        assert!(shell.contains(DIALOG));
+        shell.update(|view, _, cx| {
+            assert!(has_active_explorer_modal(view, cx));
+            view.state.navigate_active_pane(DesktopRoute::Journals);
+            assert!(!has_active_explorer_modal(view, cx));
+        });
     }
 }
