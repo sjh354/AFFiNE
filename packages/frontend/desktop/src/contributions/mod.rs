@@ -181,8 +181,8 @@ pub(crate) struct Contributions {
     actions: Vec<EditorAction>,
     actions_revision: u64,
     live: Rc<std::cell::RefCell<LivePanes>>,
-    /// The editor and the action set that each pane editor got.
-    bound: BTreeMap<PaneId, (EntityId, u64)>,
+    /// The editor, action revision, and visibility mask that each pane editor got.
+    bound: BTreeMap<PaneId, (EntityId, u64, Vec<bool>)>,
     panel: Option<AnchoredPanel>,
     panel_ids: u64,
     /// The pane whose editor takes the focus again at the next render.
@@ -378,6 +378,19 @@ impl DesktopShellView {
         }
         self.sync_live_panes();
         self.close_stale_panel(cx);
+        if !self.contributions.actions.is_empty() {
+            let panes: Vec<PaneId> = self
+                .contributions
+                .live
+                .borrow()
+                .panes
+                .keys()
+                .copied()
+                .collect();
+            for pane_id in panes {
+                self.sync_pane_editor_actions(pane_id, cx);
+            }
+        }
     }
 }
 

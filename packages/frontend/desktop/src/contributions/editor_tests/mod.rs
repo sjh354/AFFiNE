@@ -3,6 +3,7 @@
 //! `EditorHandle`.
 
 mod handle;
+mod visibility_and_sidebar;
 
 use std::cell::{Cell, RefCell};
 use std::{rc::Rc, time::Duration};
@@ -250,6 +251,7 @@ fn configure_actions(slots: &mut WindowContributions<'_>) {
         format_toolbar: true,
         slash_menu: true,
         empty_paragraph: true,
+        visible: None,
         run: run.clone(),
     });
     slots.add_editor_action(EditorAction {
@@ -260,6 +262,7 @@ fn configure_actions(slots: &mut WindowContributions<'_>) {
         format_toolbar: true,
         slash_menu: true,
         empty_paragraph: true,
+        visible: None,
         run,
     });
 }
@@ -528,6 +531,7 @@ fn run_editor_action_guards_readonly_modal_and_reentrancy() {
             format_toolbar: true,
             slash_menu: false,
             empty_paragraph: true,
+            visible: None,
             run: Rc::new(move |event, cx| {
                 runs_cb.set(runs_cb.get() + 1);
                 match mode_cb.get() {

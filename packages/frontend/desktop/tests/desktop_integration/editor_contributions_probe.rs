@@ -106,6 +106,7 @@ fn configure(slots: &mut WindowContributions<'_>) {
         format_toolbar: true,
         slash_menu: true,
         empty_paragraph: true,
+        visible: None,
         run,
     });
 }
@@ -118,7 +119,7 @@ struct Shell {
 }
 
 impl Shell {
-    fn open() -> Self {
+    fn open_with(configure_fn: affine_desktop::ShellConfigure) -> Self {
         let platform = HeadlessPlatform::new(1280, 800, 1.0);
         let out: Rc<RefCell<Option<WindowHandle<DesktopShellView>>>> = Rc::default();
         let kept = out.clone();
@@ -136,7 +137,7 @@ impl Shell {
                 .open_window(options, |_, cx| {
                     cx.new(|cx| {
                         let mut shell = DesktopShellView::new(state, cx);
-                        shell.configure(configure);
+                        shell.configure(configure_fn);
                         shell
                     })
                 })
@@ -153,6 +154,24 @@ impl Shell {
         };
         shell.frame();
         shell
+    }
+
+    fn open() -> Self {
+        Self::open_with(configure)
+    }
+
+    fn has(&self, id: &str) -> bool {
+        self.frame();
+        self.update(|_, _, cx| cx.notify());
+        self.window.request_frame();
+        self.update(|_, window, _| window.frame_snapshot().elements.contains_key(id))
+    }
+
+    fn text(&self, block: &str) -> String {
+        self.view(|view, _, _| {
+            let page = view.document().workspace.page(DOC).unwrap();
+            page.read_editable_text(block).unwrap().0.plain
+        })
     }
 
     fn frame(&self) {
@@ -470,4 +489,146 @@ fn an_app_root_uses_tabs_locale_editor_actions_and_the_editor_handle_through_pub
         "{stale_undo:?}"
     );
     assert!(!shell.panel_shown());
+}
+
+const PROBE_SIDEBAR_TAB: &str = "contrib.probe";
+const PROBE_VIS_ACTION: &str = "contrib.probe_vis_action";
+
+thread_local! {
+    static VIS_EDITORS: RefCell<Option<ShellEditors>> = const { RefCell::new(None) };
+    static VIS_ENABLED: Cell<bool> = const { Cell::new(false) };
+    static VIS_TAB_BUILDS: Cell<usize> = const { Cell::new(0) };
+    static VIS_PANELS: RefCell<Vec<PanelHandle>> = const { RefCell::new(Vec::new()) };
+    static VIS_SURFACES: RefCell<Vec<HostActionSurface>> = const { RefCell::new(Vec::new()) };
+}
+
+fn configure_visibility_and_sidebar(slots: &mut WindowContributions<'_>) {
+    VIS_EDITORS.with(|kept| *kept.borrow_mut() = Some(slots.editors()));
+    slots.add_sidebar_tab(SidebarTab {
+        id: PROBE_SIDEBAR_TAB,
+        label: "Probe",
+        label_in: None,
+        icon: icons::INFORMATION,
+        placement: SidebarTabPlacement::AfterBuiltIn,
+        visible: None,
+        build: Rc::new(|_, cx| {
+            VIS_TAB_BUILDS.with(|b| b.set(b.get() + 1));
+            cx.new(|_| PanelProbe).into()
+        }),
+    });
+    slots.add_editor_action(EditorAction {
+        action: HostAction {
+            id: PROBE_VIS_ACTION,
+            label: "Probe",
+            description: "Probe visibility.",
+            group: "Probe",
+            icon: icons::INFORMATION.name,
+            keywords: &[],
+        },
+        format_toolbar: true,
+        slash_menu: true,
+        empty_paragraph: true,
+        visible: Some(Rc::new(|scope, _| {
+            scope.account.is_some() || VIS_ENABLED.with(Cell::get)
+        })),
+        run: Rc::new(|event, cx| {
+            VIS_SURFACES.with(|s| s.borrow_mut().push(event.surface));
+            VIS_PANELS.with(|p| p.borrow_mut().push(event.panel.clone()));
+            Some(cx.new(|_| PanelProbe).into())
+        }),
+    });
+}
+
+#[test]
+fn editor_action_visibility_and_panel_open_sidebar_tab_work_through_public_api() {
+    VIS_ENABLED.with(|v| v.set(false));
+    VIS_TAB_BUILDS.with(|b| b.set(0));
+    VIS_PANELS.with(|p| p.borrow_mut().clear());
+    VIS_SURFACES.with(|s| s.borrow_mut().clear());
+
+    let shell = Shell::open_with(configure_visibility_and_sidebar);
+    let editors = VIS_EDITORS
+        .with(|kept| kept.borrow().clone())
+        .expect("editors");
+    let handle = shell.app.update(|cx| editors.active(cx)).expect("handle");
+    assert!(handle.scope().account.is_none());
+
+    let add_empty = |block_id: &'static str| {
+        shell
+            .app
+            .update(|cx| {
+                handle.edit_page(cx, |page| {
+                    let snapshot = page.read_page_snapshot()?;
+                    let (parent, slot) =
+                        find_parent(snapshot.root.as_ref().unwrap(), "p-1").unwrap();
+                    let spec = BlockSpec::Paragraph {
+                        paragraph_type: ParagraphType::Text,
+                        text: String::new(),
+                    };
+                    page.add_block(block_id, spec, Some(&parent.id), Some(slot as u64 + 1), 0)?;
+                    Ok(())
+                })
+            })
+            .unwrap();
+        shell.frame();
+    };
+
+    // 1. While `visible` returns `false` on a local workspace, `Space` types a normal space and
+    //    neither the format toolbar nor Slash menu renders the hidden action.
+    add_empty("probe-vis-hidden");
+    shell.select("probe-vis-hidden", 0, 0);
+    shell.key("space");
+    assert_eq!(shell.text("probe-vis-hidden"), " ");
+    assert!(!shell.panel_shown());
+    assert!(VIS_SURFACES.with(|s| s.borrow().is_empty()));
+
+    shell.select("p-1", 0, 4);
+    assert!(!shell.has(&format!("overlay.format_toolbar.{PROBE_VIS_ACTION}")));
+
+    add_empty("probe-vis-slash");
+    shell.select("probe-vis-slash", 0, 0);
+    shell.view(|view, window, cx| view.replace_text_in_range(None, "/", window, cx));
+    assert!(!shell.has(&format!("overlay.slash_menu.item.{PROBE_VIS_ACTION}")));
+    shell.key("escape");
+
+    // 2. Once `visible` turns `true`, all surfaces activate and the anchored panel can expand
+    //    the right sidebar from closed state to the registered contributed tab.
+    VIS_ENABLED.with(|v| v.set(true));
+    shell.frame();
+
+    add_empty("probe-vis-shown");
+    shell.select("probe-vis-shown", 0, 0);
+    shell.key("space");
+    assert_eq!(shell.text("probe-vis-shown"), "");
+    assert_eq!(
+        VIS_SURFACES.with(|s| s.borrow().clone()),
+        vec![HostActionSurface::EmptyParagraph]
+    );
+    assert!(shell.panel_shown());
+
+    let panel = VIS_PANELS
+        .with(|panels| panels.borrow().last().cloned())
+        .expect("panel handle");
+    assert!(shell.update(|s, _, _| s.state().inspector_tab.is_none()));
+    assert!(!shell.has("desktop.inspector"));
+    assert!(
+        !shell
+            .app
+            .update(|cx| panel.open_sidebar_tab("contrib.missing", cx))
+    );
+    assert!(!shell.has("desktop.inspector"));
+
+    assert!(
+        shell
+            .app
+            .update(|cx| panel.open_sidebar_tab(PROBE_SIDEBAR_TAB, cx))
+    );
+    shell.frame();
+    assert_eq!(
+        shell.update(|s, _, _| s.state().inspector_tab),
+        Some(DocInspectorTab::Contributed(PROBE_SIDEBAR_TAB))
+    );
+    assert_eq!(VIS_TAB_BUILDS.with(Cell::get), 1);
+    assert!(shell.has("desktop.inspector"));
+    assert!(shell.has(PROBE_SIDEBAR_TAB));
 }
