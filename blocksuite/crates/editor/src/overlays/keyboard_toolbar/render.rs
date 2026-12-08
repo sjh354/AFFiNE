@@ -1,15 +1,11 @@
 //! Painting for the `KeyboardToolbar` strip and the shell that docks its tool panel.
 
-use ui::{
-    AnyElement, ClickEvent, Context, FontWeight, Hsla, ScrollEvent, SharedString, div, prelude::*,
-    px,
-};
+use ui::{AnyElement, ClickEvent, Context, FontWeight, Hsla, ScrollEvent, div, prelude::*, px};
 
 use super::{
-    DEFAULT_KEYBOARD_TOOLBAR_ITEMS, KEYBOARD_TOOLBAR_BUTTON, KEYBOARD_TOOLBAR_HEIGHT,
-    KeyboardToolbarAction, KeyboardToolbarLevel, KeyboardToolbarPanel, MarkState, OverlayEvent,
-    OverlayHost, OverlayScene, Overlays, TEXT_SUB_TOOLBAR_ITEMS, ToolbarItemSpec, emit, icon,
-    place,
+    KEYBOARD_TOOLBAR_BUTTON, KEYBOARD_TOOLBAR_HEIGHT, KeyboardToolbarAction, KeyboardToolbarLevel,
+    KeyboardToolbarPanel, MarkState, OverlayEvent, OverlayHost, OverlayScene, Overlays,
+    ToolbarItemSpec, emit, icon, place,
 };
 use crate::{
     block_flow::FlowRect,
@@ -192,26 +188,15 @@ impl Overlays {
         let in_sub = !self.keyboard_toolbar.marks_disabled
             && self.keyboard_toolbar.level == KeyboardToolbarLevel::TextStyle;
 
-        let can_pick_images = self.keyboard_toolbar.capabilities.can_pick_images;
-        let visible_items: Vec<ToolbarItemSpec> = if in_sub {
-            TEXT_SUB_TOOLBAR_ITEMS
-                .into_iter()
-                .filter(|item| item.is_visible_for(can_pick_images))
-                .collect()
-        } else {
-            DEFAULT_KEYBOARD_TOOLBAR_ITEMS
-                .into_iter()
-                .filter(|item| item.is_visible_for(can_pick_images))
-                .collect()
-        };
+        let item_count = self.keyboard_toolbar_strip_items().count();
 
         // Reserve fixed slots: Back (when in Aa sub-toolbar) + right divider (9px) + Dismiss (44px).
         // Remaining items sit in a horizontally scrollable `.item-container` (`0.27.5` `keyboard-toolbar.ts`).
         let avail_w = self.keyboard_toolbar_strip_avail_w(rect.w);
-        let content_w = if visible_items.is_empty() {
+        let content_w = if item_count == 0 {
             0.0
         } else {
-            visible_items.len() as f32 * btn + (visible_items.len() - 1) as f32 * gap
+            item_count as f32 * btn + (item_count - 1) as f32 * gap
         };
         let max_scroll = (content_w - avail_w).max(0.0).ceil();
         let scroll_x = self.keyboard_toolbar.strip_scroll.clamp(0.0, max_scroll);
@@ -226,7 +211,7 @@ impl Overlays {
             .h(px(btn))
             .overflow_hidden();
 
-        for (idx, item) in visible_items.iter().enumerate() {
+        for (idx, item) in self.keyboard_toolbar_strip_items().enumerate() {
             let item_x = (idx as f32 * (btn + gap) - scroll_x).round();
             if item_x + btn <= 0.0 || item_x >= avail_w {
                 continue;
@@ -316,7 +301,10 @@ impl Overlays {
                 let (dx, dy) = crate::scroll::wheel_delta(event, rect.h);
                 OverlayEvent::KeyboardToolbarScroll(crate::scroll::dominant_axis_delta(dx, dy))
             }))
-            .snapshot("overlay.keyboard_toolbar", Some("root.canvas"));
+            .snapshot(
+                ui::snap_id!("overlay.keyboard_toolbar"),
+                Some("root.canvas"),
+            );
 
         if in_sub {
             bar = bar.child(self.render_strip_button(
@@ -355,7 +343,7 @@ impl Overlays {
         let btn = KEYBOARD_TOOLBAR_BUTTON;
         let ink = if active { palette.brand } else { palette.icon };
         let mut button = div()
-            .id(SharedString::from(format!("kb-tool-{id}")))
+            .id(id)
             .flex_none()
             .w(px(btn))
             .h(px(btn))
@@ -370,7 +358,7 @@ impl Overlays {
         if record_snapshot {
             button = button
                 .snapshot(
-                    format_args!("overlay.keyboard_toolbar.{id}"),
+                    ui::snap_id!("overlay.keyboard_toolbar.{id}"),
                     Some("overlay.keyboard_toolbar"),
                 )
                 .snapshot_focused(active)

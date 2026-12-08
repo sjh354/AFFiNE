@@ -162,6 +162,8 @@ impl PlaygroundView {
         self.touch_long_press_anchor = None;
         self.touch_selection_menu_open = false;
         self.edgeless_readonly_selection_target = None;
+        self.clear_keyboard_dismissed_state();
+        self.pending_media_pick = None;
         self.mode = target;
         if target == PlaygroundMode::Edgeless {
             self.images.discard_dirty_tracking();

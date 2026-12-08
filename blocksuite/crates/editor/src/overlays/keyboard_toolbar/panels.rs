@@ -2,7 +2,7 @@
 //! `Turn into`, and the `Highlight` swatches. All three use the `0.27.5` four-column
 //! grid of `keyboardToolPanelStyles` and paint only the rows inside the viewport.
 
-use ui::{AnyElement, ClickEvent, Context, FontWeight, Hsla, SharedString, div, prelude::*, px};
+use ui::{AnyElement, ClickEvent, Context, FontWeight, Hsla, div, prelude::*, px};
 
 use crate::{
     block_flow::FlowRect,
@@ -52,7 +52,8 @@ impl Overlays {
         palette: &Palette,
         cx: &mut Context<V>,
     ) -> ui::Stateful<ui::Div> {
-        let (inner_w, list_h) = layout::list_size(rect.w, rect.h);
+        let safe_bottom = self.keyboard_toolbar.safe_bottom;
+        let (inner_w, list_h) = layout::list_size(rect.w, rect.h, safe_bottom);
         let mut list = PanelList {
             list: div()
                 .relative()
@@ -135,7 +136,7 @@ impl Overlays {
             .h(px(rect.h))
             .pt(px(layout::PAD_TOP))
             .pr(px(layout::PAD_RIGHT))
-            .pb(px(layout::PAD_BOTTOM))
+            .pb(px(layout::PAD_BOTTOM + safe_bottom))
             .pl(px(layout::PAD_LEFT))
             .bg(palette.background)
             .border_1()
@@ -147,7 +148,10 @@ impl Overlays {
                     ev.delta.pixel_delta(px(20.0)).y,
                 ))
             }))
-            .snapshot("overlay.keyboard_toolbar.panel", Some("root.canvas"))
+            .snapshot(
+                ui::snap_id!("overlay.keyboard_toolbar.panel"),
+                Some("root.canvas"),
+            )
             .child(body)
     }
 }
@@ -185,7 +189,7 @@ fn paint_group<'a, V: OverlayHost>(
                     |header| {
                         header
                             .snapshot(
-                                format_args!("overlay.keyboard_toolbar.group.{group_id}"),
+                                ui::snap_id!("overlay.keyboard_toolbar.group.{group_id}"),
                                 Some("overlay.keyboard_toolbar.panel"),
                             )
                             .snapshot_text(title)
@@ -207,7 +211,7 @@ fn paint_group<'a, V: OverlayHost>(
         let snapshot = list.fully_visible(top, layout::ITEM_HEIGHT);
         let disabled = list.title_focused && !tile.action.valid_on_title();
         body = body.child(panel_tile(
-            group_id, tile, rect, disabled, snapshot, palette, cx,
+            group_id, index, tile, rect, disabled, snapshot, palette, cx,
         ));
     }
     list.list = body;
@@ -231,8 +235,10 @@ fn tile_colors(action: KeyboardToolbarAction, palette: &Palette) -> (Hsla, Hsla)
 }
 
 /// One grid item: a `64px` button with a `32px` glyph over a `13px` label.
+#[allow(clippy::too_many_arguments)]
 fn panel_tile<V: OverlayHost>(
     group_id: &'static str,
+    index: usize,
     tile: ToolPanelTile<'_>,
     rect: FlowRect,
     disabled: bool,
@@ -270,10 +276,7 @@ fn panel_tile<V: OverlayHost>(
     };
     let hover = palette.hover;
     let mut tile_el = div()
-        .id(SharedString::from(format!(
-            "kb-panel-{group_id}-{}",
-            tile.id
-        )))
+        .id((group_id, index))
         .absolute()
         .left(px(rect.x))
         .top(px(rect.y))
@@ -285,7 +288,7 @@ fn panel_tile<V: OverlayHost>(
         .gap(px(layout::LABEL_GAP))
         .when(record_snapshot, |el| {
             el.snapshot(
-                format_args!("overlay.keyboard_toolbar.panel.{group_id}.{}", tile.id),
+                ui::snap_id!("overlay.keyboard_toolbar.panel.{group_id}.{}", tile.id),
                 Some("overlay.keyboard_toolbar.panel"),
             )
             .snapshot_text(tile.name.clone())

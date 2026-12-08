@@ -452,11 +452,12 @@ pub(super) mod panel_layout {
     /// Border of the panel on each side.
     const BORDER: f32 = 1.0;
 
-    /// Inner size of the scrolling list of a `panel_w` x `panel_h` panel.
-    pub fn list_size(panel_w: f32, panel_h: f32) -> (f32, f32) {
+    /// Inner size of the scrolling list of a `panel_w` x `panel_h` panel whose bottom
+    /// padding also keeps the last row above a `safe_bottom` safe-area inset.
+    pub fn list_size(panel_w: f32, panel_h: f32, safe_bottom: f32) -> (f32, f32) {
         (
             (panel_w - PAD_LEFT - PAD_RIGHT - BORDER * 2.0).max(120.0),
-            (panel_h - PAD_TOP - PAD_BOTTOM - BORDER * 2.0).max(80.0),
+            (panel_h - PAD_TOP - PAD_BOTTOM - safe_bottom - BORDER * 2.0).max(80.0),
         )
     }
 
@@ -766,21 +767,25 @@ mod icon_tests {
             "block and inline equation tools on Row 3 must have distinct visual icons"
         );
         assert_eq!(
-            super::super::tool_panel_height(844.0, crate::TOPBAR_HEIGHT, None),
+            crate::overlays::keyboard_toolbar::tool_panel_height(844.0, crate::TOPBAR_HEIGHT, None),
             crate::overlays::KEYBOARD_TOOL_PANEL_HEIGHT,
             "unknown keyboard height must fall back to 330px on portrait 844px viewport"
         );
         assert_eq!(
-            super::super::tool_panel_height(844.0, crate::TOPBAR_HEIGHT, Some(290.0)),
+            crate::overlays::keyboard_toolbar::tool_panel_height(
+                844.0,
+                crate::TOPBAR_HEIGHT,
+                Some(290.0)
+            ),
             290.0,
             "panel height must match last known keyboard height when it fits"
         );
         assert_eq!(
-            super::super::tool_panel_height(390.0, crate::TOPBAR_HEIGHT, None),
+            crate::overlays::keyboard_toolbar::tool_panel_height(390.0, crate::TOPBAR_HEIGHT, None),
             269.0,
             "narrow landscape 390px viewport must clamp panel height below topbar + toolbar"
         );
-        let (_, list_h) = panel_layout::list_size(390.0, 344.0);
+        let (_, list_h) = panel_layout::list_size(390.0, 344.0, 0.0);
         let rows_for_3 = TURN_INTO_PANEL_ITEMS
             .len()
             .min(12)

@@ -119,6 +119,7 @@ impl PlaygroundView {
                         self.editor.selection = None;
                         self.clear_block_selection_fields();
                         self.overlays.set_keyboard_toolbar_visible(false);
+                        self.ime_insets.keyboard_hidden_by_toolbar = false;
                         self.announce_selection(cx);
                         self.sync_slash_trigger(cx);
                         self.sync_linked_doc_trigger(cx);

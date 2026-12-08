@@ -596,7 +596,13 @@ impl PlaygroundView {
         self.pending_media_pick = None;
         self.image_resize_drag = None;
         self.keyboard_toolbar_dismissed = false;
-        self.ime_insets = chrome::ImeInsetsState::default();
+        // The system keyboard height does not depend on the document.
+        self.ime_insets = chrome::ImeInsetsState {
+            last_keyboard_height_by_orientation: self
+                .ime_insets
+                .last_keyboard_height_by_orientation,
+            ..chrome::ImeInsetsState::default()
+        };
     }
 
     /// Primary pointer modality reported by the host platform.

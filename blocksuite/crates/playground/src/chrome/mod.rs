@@ -128,6 +128,9 @@ impl PlaygroundView {
             && self.editor_focus.is_focused(window)
             && !self.keyboard_toolbar_dismissed;
         self.overlays.set_keyboard_toolbar_visible(next_kb_visible);
+        if was_toolbar_visible && !next_kb_visible {
+            self.ime_insets.keyboard_hidden_by_toolbar = false;
+        }
         if (!was_toolbar_visible && self.overlays.keyboard_toolbar_visible())
             || (!was_panel_open && self.overlays.keyboard_toolbar_active_panel().is_some())
         {

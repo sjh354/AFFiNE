@@ -79,6 +79,8 @@ pub struct KeyboardToolbarState {
     pub panel_scroll: f32,
     pub marks_disabled: bool,
     pub last_keyboard_height: Option<f32>,
+    /// Bottom safe-area inset (logical px) that the toolbar and the panel content stay above.
+    pub safe_bottom: f32,
     pub capabilities: KeyboardToolbarCapabilities,
     doc_targets: Option<DocTargetsCache>,
 }
@@ -162,6 +164,15 @@ impl Overlays {
         self.keyboard_toolbar.last_keyboard_height = height.filter(|h| h.is_finite() && *h > 0.0);
     }
 
+    /// Record the bottom safe-area inset (logical px), for example an Android gesture bar.
+    pub fn set_keyboard_toolbar_safe_bottom(&mut self, safe_bottom: f32) {
+        self.keyboard_toolbar.safe_bottom = if safe_bottom.is_finite() {
+            safe_bottom.max(0.0)
+        } else {
+            0.0
+        };
+    }
+
     /// Sync per-frame undo/redo/indent/dedent and `autoShow` selection capabilities.
     pub fn set_keyboard_toolbar_capabilities(&mut self, caps: KeyboardToolbarCapabilities) {
         let prev_non_collapsed = self
@@ -237,23 +248,27 @@ impl Overlays {
         (bar_width - pad_x * 2.0 - 2.0 - fixed_right - fixed_left).max(btn)
     }
 
+    /// Items of the scrollable strip at the current level, in order.
+    pub(super) fn keyboard_toolbar_strip_items(
+        &self,
+    ) -> impl Iterator<Item = &'static ToolbarItemSpec> + use<> {
+        let in_sub = !self.keyboard_toolbar.marks_disabled
+            && self.keyboard_toolbar.level == KeyboardToolbarLevel::TextStyle;
+        let items: &'static [ToolbarItemSpec] = if in_sub {
+            &TEXT_SUB_TOOLBAR_ITEMS
+        } else {
+            &DEFAULT_KEYBOARD_TOOLBAR_ITEMS
+        };
+        let can_pick_images = self.keyboard_toolbar.capabilities.can_pick_images;
+        items
+            .iter()
+            .filter(move |item| item.is_visible_for(can_pick_images))
+    }
+
     pub(super) fn keyboard_toolbar_max_strip_scroll(&self, bar_width: f32) -> f32 {
         let gap = 2.0;
         let btn = KEYBOARD_TOOLBAR_BUTTON;
-        let in_sub = !self.keyboard_toolbar.marks_disabled
-            && self.keyboard_toolbar.level == KeyboardToolbarLevel::TextStyle;
-        let can_pick_images = self.keyboard_toolbar.capabilities.can_pick_images;
-        let item_count = if in_sub {
-            TEXT_SUB_TOOLBAR_ITEMS
-                .iter()
-                .filter(|item| item.is_visible_for(can_pick_images))
-                .count()
-        } else {
-            DEFAULT_KEYBOARD_TOOLBAR_ITEMS
-                .iter()
-                .filter(|item| item.is_visible_for(can_pick_images))
-                .count()
-        };
+        let item_count = self.keyboard_toolbar_strip_items().count();
         let avail_w = self.keyboard_toolbar_strip_avail_w(bar_width);
         let content_w = if item_count == 0 {
             0.0
@@ -301,18 +316,25 @@ impl Overlays {
         } else {
             self.keyboard_toolbar.active_panel
         };
+        let safe_bottom = self.keyboard_toolbar.safe_bottom;
         if active_panel.is_some() {
+            // The panel takes the place of the keyboard, so the keyboard inset of an exit
+            // animation does not move it. Only the safe area limits how low the bar goes.
             let panel_h =
-                tool_panel_height(win_h, topbar_h, self.keyboard_toolbar.last_keyboard_height);
-            let panel_top = (win_h - panel_h)
-                .max(topbar_h + KEYBOARD_TOOLBAR_HEIGHT)
+                tool_panel_height(win_h, topbar_h, self.keyboard_toolbar.last_keyboard_height)
+                    .max(safe_bottom);
+            let bar_top = (win_h - panel_h - KEYBOARD_TOOLBAR_HEIGHT)
+                .max(topbar_h)
                 .floor();
-            let actual_panel_h = (win_h - panel_top).max(0.0);
-            let bar_top = (panel_top - KEYBOARD_TOOLBAR_HEIGHT).max(topbar_h).floor();
+            let panel_top = bar_top + KEYBOARD_TOOLBAR_HEIGHT;
             let bar_rect =
                 crate::block_flow::FlowRect::new(0.0, bar_top, width, KEYBOARD_TOOLBAR_HEIGHT);
-            let panel_rect =
-                crate::block_flow::FlowRect::new(0.0, panel_top, width, actual_panel_h);
+            let panel_rect = crate::block_flow::FlowRect::new(
+                0.0,
+                panel_top,
+                width,
+                (win_h - panel_top).max(0.0),
+            );
             let total_bottom_occlusion = (win_h - bar_top).max(bottom_inset.max(0.0));
             Some(KeyboardToolbarLayout {
                 bar_rect,
@@ -320,7 +342,9 @@ impl Overlays {
                 total_bottom_occlusion,
             })
         } else {
-            let dock_bottom = (win_h - bottom_inset.max(0.0)).max(topbar_h).floor();
+            let dock_bottom = (win_h - bottom_inset.max(safe_bottom).max(0.0))
+                .max(topbar_h)
+                .floor();
             let bar_top = (dock_bottom - KEYBOARD_TOOLBAR_HEIGHT)
                 .max(topbar_h)
                 .floor();
@@ -482,7 +506,11 @@ impl Overlays {
         let Some(panel_rect) = layout.panel_rect else {
             return false;
         };
-        let (_, list_h) = panel_layout::list_size(panel_rect.w, panel_rect.h);
+        let (_, list_h) = panel_layout::list_size(
+            panel_rect.w,
+            panel_rect.h,
+            self.keyboard_toolbar.safe_bottom,
+        );
         let can_pick_images = self.keyboard_toolbar.capabilities.can_pick_images;
         let content_h = match panel {
             KeyboardToolbarPanel::More => {
@@ -876,7 +904,7 @@ mod tests {
     fn panel_layout_has_four_columns_and_web_gaps_at_every_width() {
         use panel_layout::*;
         for (width, tile_w) in [(320.0, 67.0), (390.0, 85.0), (568.0, 129.0)] {
-            let (inner_w, _) = list_size(width, KEYBOARD_TOOL_PANEL_HEIGHT);
+            let (inner_w, _) = list_size(width, KEYBOARD_TOOL_PANEL_HEIGHT, 0.0);
             assert_eq!(tile_width(inner_w), tile_w, "{width}px");
             assert_eq!(item_offset(3, tile_w), (3.0 * (tile_w + 12.0), 0.0));
             assert_eq!(item_offset(4, tile_w), (0.0, 86.0 + 12.0));
@@ -1039,5 +1067,56 @@ mod tests {
             overlays.keyboard_toolbar_level(),
             KeyboardToolbarLevel::Main
         );
+    }
+
+    #[test]
+    fn safe_bottom_keeps_bar_and_last_panel_row_above_the_gesture_bar() {
+        const WIN_H: f32 = 844.0;
+        let topbar = crate::TOPBAR_HEIGHT;
+        // (safe bottom, bottom inset, panel open)
+        for (safe_bottom, bottom_inset, panel) in [
+            (0.0, 0.0, false),
+            (48.0, 0.0, false),
+            (48.0, 20.0, false),
+            (48.0, 300.0, false),
+            (0.0, 0.0, true),
+            (48.0, 0.0, true),
+            (48.0, 300.0, true),
+        ] {
+            let case = format!("safe {safe_bottom}, inset {bottom_inset}, panel {panel}");
+            let mut overlays = Overlays::new();
+            overlays.set_keyboard_toolbar_visible(true);
+            overlays.set_keyboard_toolbar_safe_bottom(safe_bottom);
+            overlays.set_keyboard_toolbar_last_keyboard_height(Some(290.0));
+            overlays.keyboard_toolbar.active_panel = panel.then_some(KeyboardToolbarPanel::More);
+            let layout = overlays
+                .keyboard_toolbar_layout(390.0, WIN_H, topbar, bottom_inset)
+                .expect("visible toolbar");
+            let bar_bottom = layout.bar_rect.y + KEYBOARD_TOOLBAR_HEIGHT;
+            let Some(panel_rect) = layout.panel_rect else {
+                assert_eq!(bar_bottom, WIN_H - bottom_inset.max(safe_bottom), "{case}");
+                continue;
+            };
+            // The panel takes the keyboard's place: an exit animation inset does not move it.
+            assert_eq!(panel_rect.y, bar_bottom, "{case}");
+            assert_eq!(panel_rect.y + panel_rect.h, WIN_H, "{case}");
+            assert_eq!(panel_rect.h, 290.0, "{case}");
+            let (_, list_h) = panel_layout::list_size(panel_rect.w, panel_rect.h, safe_bottom);
+            assert_eq!(
+                panel_rect.y + panel_layout::PAD_TOP + 1.0 + list_h,
+                WIN_H - panel_layout::PAD_BOTTOM - safe_bottom - 1.0,
+                "{case}: the list ends above the safe area"
+            );
+        }
+        let mut overlays = Overlays::new();
+        for (reported, kept) in [
+            (-4.0, 0.0),
+            (f32::NAN, 0.0),
+            (f32::INFINITY, 0.0),
+            (34.0, 34.0),
+        ] {
+            overlays.set_keyboard_toolbar_safe_bottom(reported);
+            assert_eq!(overlays.keyboard_toolbar.safe_bottom, kept, "{reported}");
+        }
     }
 }
