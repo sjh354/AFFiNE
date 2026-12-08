@@ -328,13 +328,14 @@ impl DesktopEditorHost {
         doc_id: &str,
         pg_mode: PlaygroundMode,
         theme: ThemeMode,
+        readonly: bool,
         width: f32,
         height: f32,
         store: &DesktopDocStore,
         cx: &mut Context<DesktopShellView>,
     ) -> Option<MountedEditor> {
         let entry = store.get_doc(doc_id)?;
-        let readonly = store.is_readonly_sqlite() || entry.meta.trashed;
+        let readonly = readonly || store.is_readonly_sqlite() || entry.meta.trashed;
         let directory = directory::resolve_workspace_directory(
             &mut self.directories,
             &mut self.today,
@@ -497,13 +498,14 @@ impl DesktopEditorHost {
         doc_id: &str,
         pg_mode: PlaygroundMode,
         theme: ThemeMode,
+        readonly: bool,
         width: f32,
         height: f32,
         store: &DesktopDocStore,
         cx: &mut Context<DesktopShellView>,
     ) -> Option<Entity<PlaygroundView>> {
         let entry = store.get_doc(doc_id)?;
-        let readonly = store.is_readonly_sqlite() || entry.meta.trashed;
+        let readonly = readonly || store.is_readonly_sqlite() || entry.meta.trashed;
         let workspace_id = &store.active_workspace().id;
         let switched_doc = mounted.doc_id != doc_id;
         let stale = entry.revision > mounted.last_synced_store_rev;
@@ -582,6 +584,7 @@ impl DesktopEditorHost {
         doc_id: &str,
         mode: DocViewMode,
         theme: ThemeMode,
+        readonly: bool,
         _origin_x: f32,
         _origin_y: f32,
         pane_width: f32,
@@ -607,6 +610,7 @@ impl DesktopEditorHost {
                 doc_id,
                 pg_mode,
                 theme,
+                readonly,
                 pane_width,
                 pane_height,
                 store,
@@ -625,6 +629,7 @@ impl DesktopEditorHost {
             doc_id,
             pg_mode,
             theme,
+            readonly,
             pane_width,
             pane_height,
             store,
@@ -643,6 +648,7 @@ impl DesktopEditorHost {
         doc_id: &str,
         mode: DocViewMode,
         theme: ThemeMode,
+        readonly: bool,
         width: f32,
         height: f32,
         store: &mut DesktopDocStore,
@@ -661,7 +667,7 @@ impl DesktopEditorHost {
             && mounted.workspace_id == store.active_workspace().id
         {
             let entity = Self::update_mounted(
-                mounted, origin, doc_id, pg_mode, theme, width, height, store, cx,
+                mounted, origin, doc_id, pg_mode, theme, readonly, width, height, store, cx,
             );
             if entity.is_some() {
                 self.peek_rendered_this_frame = true;
@@ -671,7 +677,9 @@ impl DesktopEditorHost {
         if let Some(previous) = self.peek_editor.take() {
             previous.entity.read(cx).clear_wasm_html_embeds();
         }
-        let mounted = self.mount_editor(None, doc_id, pg_mode, theme, width, height, store, cx)?;
+        let mounted = self.mount_editor(
+            None, doc_id, pg_mode, theme, readonly, width, height, store, cx,
+        )?;
         let entity = mounted.entity.clone();
         self.peek_editor = Some(mounted);
         self.peek_rendered_this_frame = true;
@@ -848,6 +856,7 @@ pub(crate) mod tests {
                         "doc-arch",
                         PlaygroundMode::Page,
                         ThemeMode::Light,
+                        false,
                         640.0,
                         680.0,
                         store,
@@ -1090,6 +1099,7 @@ pub(crate) mod tests {
                         "doc-arch",
                         DocViewMode::Page,
                         ThemeMode::Light,
+                        false,
                         0.0,
                         0.0,
                         640.0,
@@ -1120,6 +1130,7 @@ pub(crate) mod tests {
                         "doc-arch",
                         DocViewMode::Page,
                         ThemeMode::Light,
+                        false,
                         640.0,
                         680.0,
                         store,
@@ -3587,5 +3598,123 @@ pub(crate) mod tests {
             });
             ui.frame();
         }
+    }
+
+    #[test]
+    fn locked_pane_renders_without_readonly_flip_or_extra_notify() {
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-08");
+        let (platform, app, wh, hw) = open_test_shell(state, 1280, 800);
+        hw.request_frame();
+        platform.run_until_parked();
+
+        let editor = app.update(|cx| {
+            wh.update(cx, |shell, _, cx| {
+                let pane = shell.state.split.active();
+                let doc_id = pane.active_route().doc_id().unwrap().to_owned();
+                let editor = shell.editor_host.pane_entity(pane.id).unwrap();
+                assert!(shell.toggle_pane_lock(pane.id, pane.active_tab().id, &doc_id));
+                cx.notify();
+                editor
+            })
+            .unwrap()
+        });
+
+        let saw_false = std::rc::Rc::new(std::cell::Cell::new(false));
+        let notifications = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let _obs = {
+            let saw_false = saw_false.clone();
+            let notifications = notifications.clone();
+            app.update(|cx| {
+                cx.observe(&editor, move |entity, cx| {
+                    let view = entity.read(cx);
+                    notifications.set(notifications.get() + 1);
+                    if !view.page_readonly() || !view.edgeless_readonly() {
+                        saw_false.set(true);
+                    }
+                })
+            })
+        };
+
+        hw.request_frame();
+        platform.run_until_parked();
+        let after_first = notifications.get();
+        assert!(!saw_false.get());
+        app.update(|cx| {
+            let view = editor.read(cx);
+            assert!(view.page_readonly());
+            assert!(view.edgeless_readonly());
+        });
+
+        // Second render frame must keep readonly=true with zero false->true flips or notifies.
+        app.update(|cx| wh.update(cx, |_, _, cx| cx.notify()).unwrap());
+        hw.request_frame();
+        platform.run_until_parked();
+        assert!(!saw_false.get());
+        assert_eq!(notifications.get(), after_first);
+        app.update(|cx| {
+            let view = editor.read(cx);
+            assert!(view.page_readonly());
+            assert!(view.edgeless_readonly());
+        });
+    }
+
+    #[test]
+    fn peek_view_mounts_readonly_when_doc_is_not_editable() {
+        use std::sync::{Arc, Mutex};
+
+        use affine_client::{HostKind, WorkspaceSession};
+        use affine_store::CanonicalOrigin;
+
+        use crate::cloud::{AccountScope, CloudBinding};
+        use crate::doc_store::{PendingUpdates, WorkspaceKind};
+
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-08");
+        state.store.workspaces[state.store.active_workspace_idx].kind = WorkspaceKind::Cloud;
+        state.open_peek_view("doc-sync");
+        let (platform, app, wh, hw) = open_test_shell(state, 1280, 800);
+        app.update(|cx| {
+            wh.update(cx, |shell, _, cx| {
+                let scope = AccountScope {
+                    origin: CanonicalOrigin::parse("https://app.affine.pro").unwrap(),
+                    user_id: "user-ro".into(),
+                };
+                let ws_id = shell.state.store.active_workspace().id.clone();
+                let session = Arc::new(Mutex::new(
+                    WorkspaceSession::new(&ws_id, "user-ro", 1, HostKind::Native, "", "", 1_000)
+                        .unwrap(),
+                ));
+                let editor_updates = PendingUpdates::default();
+                shell.cloud.binding = Some(CloudBinding {
+                    scope: scope.clone(),
+                    remote_id: "remote-ro".into(),
+                    shell_id: ws_id,
+                    session,
+                    editor_updates,
+                    doc_id: None,
+                    collaborators: Vec::new(),
+                    #[cfg(target_arch = "wasm32")]
+                    web_root_revision: None,
+                    #[cfg(target_arch = "wasm32")]
+                    web_doc_revisions: Default::default(),
+                });
+                shell
+                    .cloud
+                    .set_workspace_write_fenced(scope, "remote-ro".into(), true);
+                assert!(!shell.can_edit_doc("doc-sync"));
+                cx.notify();
+            })
+            .unwrap();
+        });
+        hw.request_frame();
+        platform.run_until_parked();
+        app.update(|cx| {
+            wh.update(cx, |shell, _, cx| {
+                let peek = shell.editor_host.peek_entity().unwrap();
+                let view = peek.read(cx);
+                assert!(view.page_readonly());
+                assert!(view.edgeless_readonly());
+            })
+            .unwrap();
+        });
     }
 }

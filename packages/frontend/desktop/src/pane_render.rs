@@ -70,6 +70,7 @@ pub(crate) fn render_pane_content(
                 &doc_id,
                 pane.active_mode(),
                 theme,
+                readonly,
                 origin_x,
                 origin_y + banner_height,
                 pane_width,
@@ -87,19 +88,11 @@ pub(crate) fn render_pane_content(
             };
 
             let effective_full_width = store.effective_page_full_width(&doc_id);
-            let (readonly_changed, width_changed) = {
-                let editor = entity.read(cx);
-                (
-                    editor.page_readonly() != readonly || editor.edgeless_readonly() != readonly,
-                    editor.is_current_page_full_width() != effective_full_width,
-                )
-            };
+            let width_changed =
+                entity.read(cx).is_current_page_full_width() != effective_full_width;
             entity.update(cx, |editor, cx| {
                 editor.set_page_slots(above_title, below_title);
                 editor.set_page_footer_slot(page_footer);
-                if readonly_changed {
-                    editor.set_readonly_immediate(readonly, cx);
-                }
                 if width_changed {
                     editor.set_page_full_width(doc_id.as_str(), effective_full_width);
                     cx.notify();

@@ -356,14 +356,28 @@ impl DesktopShellView {
         let locale = self.shell_locale();
         self.contributions
             .set_shell_inputs(self.state.theme, locale, cx);
-        let active = self.doc_scope("");
-        let mut tabs = std::mem::take(&mut self.contributions.tabs);
-        for (_, views) in &mut tabs {
-            views.retain(|view| self.keeps_tab_view(&view.scope, view.epoch, &active));
+        if !self.contributions.tabs.is_empty() {
+            let active = self.doc_scope("");
+            let mut tabs = std::mem::take(&mut self.contributions.tabs);
+            for (_, views) in &mut tabs {
+                views.retain(|view| self.keeps_tab_view(&view.scope, view.epoch, &active));
+            }
+            self.contributions.tabs = tabs;
         }
-        self.contributions.tabs = tabs;
+        if self.contributions.tabs.is_empty()
+            && self.contributions.actions.is_empty()
+            && self.contributions.panel.is_none()
+        {
+            self.contributions.bound.clear();
+            let mut live = self.contributions.live.borrow_mut();
+            if !live.panes.is_empty() {
+                live.panes.clear();
+            }
+            live.active = None;
+            return;
+        }
         self.sync_live_panes();
-        self.close_stale_panel();
+        self.close_stale_panel(cx);
     }
 }
 

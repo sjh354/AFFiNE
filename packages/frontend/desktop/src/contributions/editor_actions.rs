@@ -5,7 +5,7 @@ use std::rc::Rc;
 use playground::PlaygroundView;
 use playground::{HostAction, HostActionEvent, HostActionHandler, HostActionSurface, HostActions};
 use ui::{
-    AnyElement, AnyView, App, Bounds, Context, Entity, FocusHandle, KeyDownEvent, Pixels,
+    AnyElement, AnyView, App, Bounds, Context, Entity, EntityId, FocusHandle, KeyDownEvent, Pixels,
     WeakEntity, Window, div, prelude::*, px,
 };
 
@@ -76,28 +76,52 @@ impl PanelHandle {
 }
 
 pub(crate) struct AnchoredPanel {
-    id: u64,
+    pub(super) id: u64,
     pub(super) pane_id: PaneId,
     pub(super) scope: DocScope,
+    editor_id: EntityId,
+    visit: (u64, u64),
+    page_generation: u64,
+    epoch: Option<u64>,
     anchor: Bounds<Pixels>,
     view: AnyView,
     /// Holds the focus of the views inside the panel.
     focus: FocusHandle,
 }
 
+fn pane_visit(shell: &DesktopShellView, pane_id: PaneId) -> Option<(u64, u64)> {
+    let pane = (shell.state.split.panes.iter()).find(|pane| pane.id == pane_id)?;
+    Some((
+        pane.active_tab().id,
+        pane.history.current().map_or(0, |entry| entry.seq),
+    ))
+}
+
 impl DesktopShellView {
     /// Record the editor that `pane_id` shows, and give it the editor actions once for each
     /// editor and each set of actions.
     pub(crate) fn connect_editor_actions(&mut self, pane_id: PaneId, cx: &mut Context<Self>) {
-        let shown = self.live_pane(pane_id);
-        let editor = shown.as_ref().and_then(|pane| pane.editor.upgrade());
-        let mut live = self.contributions.live.borrow_mut();
-        match shown {
-            Some(pane) => live.panes.insert(pane_id, pane),
-            None => live.panes.remove(&pane_id),
-        };
-        drop(live);
-        self.close_stale_panel();
+        if self.contributions.tabs.is_empty()
+            && self.contributions.actions.is_empty()
+            && self.contributions.panel.is_none()
+        {
+            return;
+        }
+        let editor = self.editor_host.pane_entity(pane_id);
+        let editor_id = editor.as_ref().map(Entity::entity_id);
+        let needs_live_sync = (self.contributions.live.borrow().panes.get(&pane_id))
+            .map(|pane| pane.editor_id)
+            != editor_id;
+        if needs_live_sync {
+            let shown = self.live_pane(pane_id);
+            let mut live = self.contributions.live.borrow_mut();
+            match shown {
+                Some(pane) => live.panes.insert(pane_id, pane),
+                None => live.panes.remove(&pane_id),
+            };
+            drop(live);
+            self.close_stale_panel(cx);
+        }
         let Some(editor) = editor else {
             return;
         };
@@ -138,14 +162,29 @@ impl DesktopShellView {
         open
     }
 
-    /// Close the panel when its pane no longer shows its document or a modal of the shell is
-    /// open.
-    pub(crate) fn close_stale_panel(&mut self) {
-        let shown = (self.contributions.panel.as_ref()).is_some_and(|panel| {
-            (self.contributions.live.borrow().panes.get(&panel.pane_id))
-                .is_some_and(|pane| pane.scope == panel.scope)
-        });
-        if !shown || self.has_blocking_modal() {
+    /// Close the panel when its pane no longer shows its document, became read-only,
+    /// changed its editor, visit, page generation, or session epoch, or a modal of the shell
+    /// is open.
+    pub(crate) fn close_stale_panel(&mut self, cx: &App) {
+        let keep = !self.has_blocking_modal()
+            && (self.contributions.panel.as_ref()).is_some_and(|panel| {
+                let Some(pane) = self.live_pane(panel.pane_id) else {
+                    return false;
+                };
+                let Some(visit) = pane_visit(self, panel.pane_id) else {
+                    return false;
+                };
+                let Some(editor) = pane.editor.upgrade() else {
+                    return false;
+                };
+                !pane.readonly
+                    && pane.scope == panel.scope
+                    && pane.editor_id == panel.editor_id
+                    && visit == panel.visit
+                    && editor.read(cx).page_generation() == panel.page_generation
+                    && self.scope_epoch(&panel.scope) == panel.epoch
+            });
+        if !keep {
             self.contributions.panel = None;
         }
     }
@@ -194,7 +233,7 @@ fn focus_editor(editor: &Entity<PlaygroundView>, window: &mut Window, cx: &mut A
 
 /// Run the editor action of `event` outside every shell update, so the action can read and
 /// edit through its handle, then show the panel that it returns.
-fn run_editor_action(
+pub(super) fn run_editor_action(
     shell: &WeakEntity<DesktopShellView>,
     pane_id: PaneId,
     event: HostActionEvent,
@@ -203,21 +242,46 @@ fn run_editor_action(
     let Some(entity) = shell.upgrade() else {
         return;
     };
-    let prepared = entity.update(cx, |view, _| {
+    let prepared = entity.update(cx, |view, cx| {
+        if view.has_blocking_modal() {
+            return None;
+        }
+        let pane = view.live_pane(pane_id)?;
+        if pane.readonly || pane.scope.doc_id != event.page_id {
+            return None;
+        }
+        let visit = pane_visit(view, pane_id)?;
+        let editor_entity = pane.editor.upgrade()?;
+        let page_generation = editor_entity.read(cx).page_generation();
+        let epoch = view.scope_epoch(&pane.scope);
         let contributions = &mut view.contributions;
         let action = (contributions.actions.iter()).find(|action| action.action.id == event.id)?;
         let run = action.run.clone();
         contributions.panel_ids += 1;
         let editors = ShellEditors::new(shell.clone(), contributions.live.clone());
-        Some((run, editors, contributions.panel_ids))
+        Some((
+            run,
+            editors,
+            contributions.panel_ids,
+            pane.editor_id,
+            visit,
+            page_generation,
+            epoch,
+        ))
     });
-    let Some((run, editors, id)) = prepared else {
+    let Some((run, editors, id, editor_id, visit, page_generation, epoch)) = prepared else {
         return;
     };
     let Some(editor) = editors.pane(pane_id, cx) else {
         return;
     };
     if editor.scope().doc_id != event.page_id {
+        return;
+    }
+    let Ok(sel) = editor.selection_snapshot(cx) else {
+        return;
+    };
+    if sel.readonly || sel.composing {
         return;
     }
     let started = EditorActionEvent {
@@ -233,11 +297,43 @@ fn run_editor_action(
     let Some(view) = run(&started, cx) else {
         return;
     };
+    let Ok(sel) = started.editor.selection_snapshot(cx) else {
+        return;
+    };
+    if sel.readonly || sel.composing {
+        return;
+    }
+    let scope = started.editor.scope().clone();
     entity.update(cx, |shell, cx| {
+        if shell.contributions.panel_ids != id || shell.has_blocking_modal() {
+            return;
+        }
+        let Some(pane) = shell.live_pane(pane_id) else {
+            return;
+        };
+        let Some(current_visit) = pane_visit(shell, pane_id) else {
+            return;
+        };
+        let Some(current_editor) = pane.editor.upgrade() else {
+            return;
+        };
+        if pane.readonly
+            || pane.scope != scope
+            || pane.editor_id != editor_id
+            || current_visit != visit
+            || current_editor.read(cx).page_generation() != page_generation
+            || shell.scope_epoch(&scope) != epoch
+        {
+            return;
+        }
         shell.contributions.panel = Some(AnchoredPanel {
             id,
             pane_id,
-            scope: started.editor.scope().clone(),
+            scope,
+            editor_id,
+            visit,
+            page_generation,
+            epoch,
             anchor: started.anchor,
             view,
             focus: cx.focus_handle(),
@@ -273,7 +369,10 @@ pub(crate) fn render_anchored_panel(
         .id("desktop.anchored_panel")
         .absolute()
         .occlude()
-        .snapshot("desktop.anchored_panel", Some("desktop.shell.root"))
+        .snapshot(
+            ui::snap_id!("desktop.anchored_panel"),
+            Some("desktop.shell.root"),
+        )
         .track_focus(&panel.focus)
         .on_mouse_down_out(cx.listener(move |shell, _, _, cx| {
             shell.close_anchored_panel(id, cx);

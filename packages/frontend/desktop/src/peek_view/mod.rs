@@ -127,6 +127,7 @@ impl PeekFocus {
         state: &mut DesktopAppState,
         host: &mut DesktopEditorHost,
         size: (f32, f32),
+        readonly: bool,
         window: &mut Window,
         cx: &mut Context<DesktopShellView>,
     ) -> Option<Entity<PlaygroundView>> {
@@ -173,6 +174,7 @@ impl PeekFocus {
             doc_id,
             mode,
             state.theme,
+            readonly,
             size.0,
             size.1,
             &mut state.store,
@@ -487,10 +489,17 @@ impl DesktopShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let readonly = self
+            .state
+            .peek_view
+            .doc_id
+            .as_deref()
+            .is_some_and(|doc_id| !self.can_edit_doc(doc_id));
         let peek_entity = self.peek_focus.mount(
             &mut self.state,
             &mut self.editor_host,
             peek_body_size(viewport.0, viewport.1),
+            readonly,
             window,
             cx,
         );

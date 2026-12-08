@@ -2,7 +2,8 @@
 //! Editor actions on a mounted shell driven by keys and clicks, and the lifecycle of
 //! `EditorHandle`.
 
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::cell::{Cell, RefCell};
+use std::{rc::Rc, time::Duration};
 
 use blocksuite_editor::overlays::{ActiveSelection, OverlayEvent, find_parent};
 use blocksuite_playground_doc::{
@@ -548,4 +549,248 @@ fn editor_actions_start_from_space_slash_and_the_format_toolbar_and_anchor_a_pan
     });
     assert!(!ui.panel_shown());
     assert_eq!(started().len(), 7);
+}
+
+#[test]
+fn anchored_panel_closes_on_lock_visit_and_epoch() {
+    use std::sync::{Arc, Mutex};
+
+    use affine_client::{AccountAccess, HostKind, WorkspaceSession, remote::RemoteWorkspace};
+    use affine_store::CanonicalOrigin;
+
+    use crate::cloud::*;
+    use crate::doc_store::*;
+
+    let ui = Ui::new();
+    ui.shell(|shell, _, _| shell.configure(configure_actions));
+    ui.frame();
+    ui.add_paragraph("e-close");
+    let open_panel = || {
+        ui.select("e-close", 0, 0);
+        ui.key("space");
+        assert!(ui.panel_shown());
+    };
+
+    // 1. Lock page closes the panel.
+    open_panel();
+    let (pane, tab) = ui.shell(|shell, _, cx| {
+        let p = shell.state.split.active();
+        let ids = (p.id, p.active_tab().id);
+        assert!(shell.toggle_pane_lock(ids.0, ids.1, DOC));
+        cx.notify();
+        ids
+    });
+    assert!(!ui.panel_shown());
+    ui.shell(|s, _, cx| {
+        assert!(!s.toggle_pane_lock(pane, tab, DOC));
+        cx.notify();
+    });
+
+    // 2. Navigating away and back to the same document changes `visit` and closes the panel.
+    open_panel();
+    ui.shell(|s, _, cx| {
+        let other = (s.state.store.docs.iter())
+            .find(|(id, e)| id.as_str() != DOC && !e.meta.trashed)
+            .map(|(id, _)| id.clone())
+            .unwrap();
+        s.state.open_doc_in_active_pane(&other);
+        s.state.open_doc_in_active_pane(DOC);
+        cx.notify();
+    });
+    assert!(!ui.panel_shown());
+
+    // 3. Changing account `session_epoch` closes the panel.
+    let account = AccountScope {
+        origin: CanonicalOrigin::parse("https://app.affine.pro").unwrap(),
+        user_id: "user-epoch".into(),
+    };
+    ui.shell(|s, _, cx| {
+        s.state.store.workspaces[s.state.store.active_workspace_idx].kind = WorkspaceKind::Cloud;
+        let ws_id = s.state.store.active_workspace().id.clone();
+        let session = Arc::new(Mutex::new(
+            WorkspaceSession::new(&ws_id, "user-epoch", 1, HostKind::Native, "", "", 1_000)
+                .unwrap(),
+        ));
+        s.cloud
+            .access
+            .insert(account.clone(), AccountAccess::Active);
+        s.cloud.accounts.insert(
+            account.clone(),
+            DesktopCloudAccount {
+                profile: None,
+                workspaces: vec![RemoteWorkspace {
+                    id: "remote-epoch".into(),
+                    name: "R".into(),
+                    read_only: false,
+                }],
+            },
+        );
+        s.cloud.session_epochs.insert(account.clone(), 1);
+        s.cloud.binding = Some(CloudBinding {
+            scope: account.clone(),
+            remote_id: "remote-epoch".into(),
+            shell_id: ws_id,
+            session,
+            editor_updates: PendingUpdates::default(),
+            doc_id: None,
+            collaborators: Vec::new(),
+            #[cfg(target_arch = "wasm32")]
+            web_root_revision: None,
+            #[cfg(target_arch = "wasm32")]
+            web_doc_revisions: Default::default(),
+        });
+        cx.notify();
+    });
+    open_panel();
+    ui.shell(|s, _, cx| {
+        s.cloud.session_epochs.insert(account, 2);
+        cx.notify();
+    });
+    assert!(!ui.panel_shown());
+}
+
+#[test]
+fn run_editor_action_guards_readonly_modal_and_reentrancy() {
+    let ui = Ui::new();
+    let (runs, mode) = (Rc::new(Cell::new(0usize)), Rc::new(Cell::new(0u8)));
+    let (runs_cb, mode_cb) = (runs.clone(), mode.clone());
+    let (shell_weak, pane_id, tab) = ui.shell(|s, _, cx| {
+        let p = s.state.split.active();
+        (cx.weak_entity(), p.id, p.active_tab().id)
+    });
+    let shell_weak_cb = shell_weak.clone();
+
+    let host_event = |surface, anchor| playground::HostActionEvent {
+        id: ACTION,
+        surface,
+        page_id: DOC.to_owned(),
+        block_id: Some("e-guard".to_owned()),
+        anchor,
+    };
+
+    ui.shell(|shell, _, _| {
+        let mut slots = WindowContributions { shell };
+        slots.add_editor_action(EditorAction {
+            action: HostAction {
+                id: ACTION,
+                label: "N",
+                description: "G",
+                group: "N",
+                icon: icons::INFORMATION.name,
+                keywords: &[],
+            },
+            format_toolbar: true,
+            slash_menu: false,
+            empty_paragraph: true,
+            run: Rc::new(move |event, cx| {
+                runs_cb.set(runs_cb.get() + 1);
+                match mode_cb.get() {
+                    1 => {
+                        let _ =
+                            shell_weak_cb.update(cx, |s, _| s.toggle_pane_lock(pane_id, tab, DOC));
+                    }
+                    2 => {
+                        let _ = shell_weak_cb.update(cx, |s, _| s.state.quick_search.open = true);
+                    }
+                    3 => {
+                        mode_cb.set(0);
+                        let ev = host_event(HostActionSurface::FormatToolbar, event.anchor);
+                        editor_actions::run_editor_action(&shell_weak_cb, pane_id, ev, cx);
+                    }
+                    _ => {}
+                }
+                Some(
+                    cx.new(|cx| ActionPanel {
+                        focus: cx.focus_handle(),
+                        swallow: true,
+                    })
+                    .into(),
+                )
+            }),
+        });
+    });
+    ui.frame();
+    ui.add_paragraph("e-guard");
+    ui.select("e-guard", 0, 0);
+
+    let dispatch = |ui: &Ui| {
+        let ev = host_event(HostActionSurface::EmptyParagraph, ui::Bounds::default());
+        ui.app(|cx| editor_actions::run_editor_action(&shell_weak, pane_id, ev, cx));
+    };
+
+    for (pre_lock, pre_modal, step_mode, expected_runs) in [
+        (true, false, 0, 0),
+        (false, true, 0, 0),
+        (false, false, 1, 1),
+        (false, false, 2, 2),
+    ] {
+        mode.set(step_mode);
+        ui.shell(|s, _, cx| {
+            if pre_lock {
+                assert!(s.toggle_pane_lock(pane_id, tab, DOC));
+            } else if pre_modal {
+                s.state.quick_search.open = true;
+            }
+            cx.notify();
+        });
+        ui.frame();
+        dispatch(&ui);
+        assert_eq!(runs.get(), expected_runs);
+        assert!(!ui.panel_shown());
+        ui.shell(|s, _, cx| {
+            if pre_lock || step_mode == 1 {
+                assert!(!s.toggle_pane_lock(pane_id, tab, DOC));
+            } else {
+                s.state.quick_search.open = false;
+            }
+            cx.notify();
+        });
+        ui.frame();
+    }
+
+    // Reentrancy guard: outer `run` returning `Some(view)` does not overwrite newer panel.
+    mode.set(3);
+    dispatch(&ui);
+    assert_eq!(runs.get(), 4);
+    assert!(ui.panel_shown());
+    assert!(ui.shell(|s, _, _| {
+        let id = s.contributions.panel_ids;
+        s.contributions.panel.as_ref().is_some_and(|p| p.id == id)
+    }));
+}
+
+#[test]
+fn sidebar_tab_without_editor_actions_sees_active_editor_on_first_frame() {
+    let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-08");
+    state.inspector_tab = Some(crate::DocInspectorTab::Contributed("contrib.ff"));
+    let (platform, app, handle, window) = open_test_shell(state, 1280, 800);
+    let saw_active = Rc::new(Cell::new(false));
+    let saw_cb = saw_active.clone();
+    app.update(|cx| {
+        handle
+            .update(cx, |shell, _, _| {
+                let mut slots = WindowContributions { shell };
+                let editors = slots.editors();
+                slots.add_sidebar_tab(SidebarTab {
+                    id: "contrib.ff",
+                    label: "F",
+                    label_in: None,
+                    icon: icons::INFORMATION,
+                    placement: SidebarTabPlacement::AfterBuiltIn,
+                    visible: None,
+                    build: Rc::new(move |_, cx| {
+                        saw_cb.set(editors.active(cx).is_some());
+                        cx.new(|cx| ActionPanel {
+                            focus: cx.focus_handle(),
+                            swallow: false,
+                        })
+                        .into()
+                    }),
+                });
+            })
+            .unwrap();
+    });
+    window.request_frame();
+    platform.run_until_parked();
+    assert!(saw_active.get());
 }
