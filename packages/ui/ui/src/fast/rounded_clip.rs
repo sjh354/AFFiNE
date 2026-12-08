@@ -117,6 +117,12 @@ pub(crate) struct SceneClips {
     pub(crate) scopes: Vec<Scope>,
     active: Vec<usize>,
     pub(crate) compiled: bool,
+    /// Cleared scenes for the next compile to fill: the last compiled root on
+    /// top, then its clip groups in the order that compile took them.
+    pub(crate) pool: Vec<Scene>,
+    /// The cleared scene that the compile took its primitives from. The next
+    /// clear puts it back, so painting keeps its room and its bounds orderings.
+    pub(crate) uncompiled: Option<Box<Scene>>,
 }
 
 impl SceneClips {
@@ -138,10 +144,21 @@ impl SceneClips {
     }
 }
 
+/// Puts back the scene that the last compile took its primitives from, and
+/// pools the compiled scenes. A frame without a compile empties the pool.
 pub(crate) fn clear(scene: &mut Scene) {
-    scene.fast_rounded_clip.scopes.clear();
-    scene.fast_rounded_clip.active.clear();
-    scene.fast_rounded_clip.compiled = false;
+    let clips = &mut scene.fast_rounded_clip;
+    clips.scopes.clear();
+    clips.active.clear();
+    clips.compiled = false;
+    let Some(painted) = clips.uncompiled.take() else {
+        return clips.pool.clear();
+    };
+    let mut root = std::mem::replace(scene, *painted);
+    scene.paint_operations = std::mem::take(&mut root.paint_operations);
+    scene.sort_scratch = std::mem::take(&mut root.sort_scratch);
+    scene.fast_rounded_clip = std::mem::take(&mut root.fast_rounded_clip);
+    crate::fast::rounded_clip_scene::recycle(root, &mut scene.fast_rounded_clip.pool);
 }
 
 /// The continuation paints descendants; the element's own border and drop

@@ -982,8 +982,10 @@ impl SceneLayers {
 }
 
 impl Scene {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.paint_operations.is_empty()
+    /// The primitives in the scene, or with `capacity` the room kept for them.
+    pub(crate) fn primitives(&self, capacity: bool) -> usize {
+        macro_rules! sum { ($($f:ident)*) => { 0 $(+ if capacity { self.$f.capacity() } else { self.$f.len() })* } }
+        sum! { shadows quads paths underlines monochrome_sprites subpixel_sprites polychrome_sprites surfaces }
     }
 }
 

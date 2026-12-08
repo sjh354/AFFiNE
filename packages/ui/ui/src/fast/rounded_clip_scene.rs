@@ -8,7 +8,7 @@
 //! Renderers evaluate the independent padding edges in colour fragments;
 //! rounded groups do not allocate intermediate render targets.
 
-use std::mem;
+use std::{mem, rc::Rc};
 
 use crate::fast::rounded_clip::{ClipOperation, Shape};
 use crate::{
@@ -18,6 +18,32 @@ use crate::{
 
 const CLIP_TEXTURE_BASE: u32 = 0xF100_0000;
 const GEOMETRY_KEY: LayerKey = LayerKey(u32::MAX);
+const MAX_POOLED_SCENES: usize = 16;
+const MAX_POOLED_PRIMITIVES: usize = 4096;
+
+/// A cleared scene from the pool that records no operations, with `layers`.
+fn take(pool: &mut Vec<Scene>, layers: &[LayerFrame]) -> Scene {
+    let mut scene = pool.pop().unwrap_or_default();
+    scene.skip_paint_operations = true;
+    scene.layers.frames.extend_from_slice(layers);
+    scene
+}
+
+/// Clears `scene` and its clip groups that nothing else holds, and keeps them
+/// in the pool in reverse order of use. Large scenes are released.
+pub(crate) fn recycle(mut scene: Scene, pool: &mut Vec<Scene>) {
+    while let Some(frame) = scene.layers.frames.pop() {
+        if let (0, LayerContent::Scene(child)) = (frame.tile_size, frame.content)
+            && let Some(child) = Rc::into_inner(child)
+        {
+            recycle(child, pool);
+        }
+    }
+    scene.clear();
+    if pool.len() < MAX_POOLED_SCENES && scene.primitives(true) <= MAX_POOLED_PRIMITIVES {
+        pool.push(scene);
+    }
+}
 
 /// Materialize private paint scopes as existing, renderer-readable layer
 /// objects. Preserve the original operation stream for retained paint ranges.
@@ -25,23 +51,12 @@ pub(crate) fn compile(scene: &mut Scene) {
     if scene.fast_rounded_clip.scopes.is_empty() || scene.fast_rounded_clip.compiled {
         return;
     }
+    let mut clips = mem::take(&mut scene.fast_rounded_clip);
     let operations = mem::take(&mut scene.paint_operations);
-    let layers: Vec<LayerFrame> = scene
-        .layers
-        .frames
-        .iter()
-        .filter(|frame| frame.tile_size != 0)
-        .cloned()
-        .collect();
-    let new_scene = || {
-        let mut scene = Scene::default();
-        scene.layers.frames = layers.clone();
-        scene
-    };
+    let mut layers = scene.layers.frames.clone();
+    layers.retain(|frame| frame.tile_size != 0);
     // The root records no operations: its stream gets the original below.
-    let mut root = new_scene();
-    root.skip_paint_operations = true;
-    let mut stack = vec![root];
+    let mut stack = vec![take(&mut clips.pool, &layers)];
     let mut shapes = Vec::new();
     let mut redundant = Vec::new();
     for operation in &operations {
@@ -51,7 +66,7 @@ pub(crate) fn compile(scene: &mut Scene) {
                 redundant.push(already_active);
                 shapes.push(*shape);
                 if !already_active {
-                    stack.push(new_scene());
+                    stack.push(take(&mut clips.pool, &layers));
                 }
             }
             PaintOperation::FastRoundedClip(ClipOperation::End) => {
@@ -60,7 +75,8 @@ pub(crate) fn compile(scene: &mut Scene) {
                     continue;
                 }
                 let mut child = stack.pop().expect("rounded clip scene");
-                if child.is_empty() {
+                if child.primitives(false) == 0 {
+                    recycle(child, &mut clips.pool);
                     continue;
                 }
                 child.layers.frames.push(geometry(shape));
@@ -107,17 +123,14 @@ pub(crate) fn compile(scene: &mut Scene) {
             PaintOperation::EndLayer => stack.last_mut().unwrap().pop_layer(),
         }
     }
-    assert!(
-        shapes.is_empty() && stack.len() == 1,
-        "balanced rounded clips"
-    );
+    assert!(shapes.is_empty() && stack.len() == 1, "balanced clips");
     let mut compiled = stack.pop().unwrap();
     compiled.skip_paint_operations = false;
     compiled.paint_operations = operations;
-    compiled.fast_rounded_clip = mem::take(&mut scene.fast_rounded_clip);
-    compiled.fast_rounded_clip.compiled = true;
     compiled.sort_scratch = mem::take(&mut scene.sort_scratch);
-    *scene = compiled;
+    clips.compiled = true;
+    clips.uncompiled = Some(Box::new(mem::replace(scene, compiled)));
+    scene.fast_rounded_clip = clips;
 }
 
 fn geometry(shape: Shape) -> LayerFrame {
@@ -134,7 +147,7 @@ fn geometry(shape: Shape) -> LayerFrame {
             a: r.bottom_left.height.0,
         },
         tile_size: 0,
-        content: Scene::default().into(),
+        content: LayerContent::Empty,
         dirty_tiles: Vec::new(),
     }
 }
@@ -210,5 +223,32 @@ mod tests {
         root.skip_paint_operations = true;
         paint(&mut root, "[q]");
         assert_eq!((root.paint_operations.capacity(), root.quads.len()), (0, 1));
+    }
+
+    fn groups(scene: &Scene, out: &mut Vec<(*const Quad, usize)>) {
+        out.push((scene.quads.as_ptr(), scene.quads.capacity()));
+        for child in scene.layers.frames.iter().filter_map(|f| f.content.scene()) {
+            let geometry = &child.layers.frames.last().unwrap().content;
+            assert!(child.paint_operations.capacity() == 0 && geometry.scene().is_none());
+            groups(child, out);
+        }
+    }
+
+    #[test]
+    fn compile_reuses_cleared_scenes_and_bounds_the_pool() {
+        let (mut scene, mut frames) = (Scene::default(), Vec::new());
+        for script in ["qAqBqq))A[q])q", "qAqBqq))A[q])q", "qAqBqq))A[q])q", "q"] {
+            paint(&mut scene, script);
+            let mut reuse = vec![(scene.quads.as_ptr(), scene.quads.capacity())];
+            scene.finish();
+            groups(&scene, &mut reuse);
+            frames.push((dump(&scene), reuse));
+            scene.clear();
+        }
+        assert!(frames[0] == frames[1] && frames[1] == frames[2] && frames[0].1.len() == 5);
+        let mut large = Scene::default();
+        large.quads.reserve(MAX_POOLED_PRIMITIVES + 1);
+        recycle(large, &mut scene.fast_rounded_clip.pool);
+        assert!(scene.fast_rounded_clip.pool.is_empty() && frames[3].1.len() == 2);
     }
 }
