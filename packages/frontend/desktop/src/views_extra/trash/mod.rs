@@ -69,28 +69,42 @@ impl TrashConfirmations {
     }
 }
 
+fn active_trash_confirmation(
+    shell: &DesktopShellView,
+    cx: &mut Context<DesktopShellView>,
+) -> Option<Entity<TrashSelection>> {
+    if !cx.has_global::<TrashConfirmations>() {
+        return None;
+    }
+    let shell_id = cx.entity_id();
+    cx.global_mut::<TrashConfirmations>()
+        .0
+        .retain(|_, (_, selection)| selection.upgrade().is_some());
+    let (location, owner) = cx.global::<TrashConfirmations>().0.get(&shell_id)?;
+    let active = (location.pane_index(shell) == Some(shell.state.split.active_pane))
+        .then(|| owner.upgrade())
+        .flatten()
+        .filter(|selection| selection.read(cx).pending.is_some());
+    if active.is_none() {
+        cx.global_mut::<TrashConfirmations>().0.remove(&shell_id);
+    }
+    active
+}
+
+pub(crate) fn has_active_trash_confirm(
+    shell: &DesktopShellView,
+    cx: &mut Context<DesktopShellView>,
+) -> bool {
+    active_trash_confirmation(shell, cx).is_some()
+}
+
 pub(crate) fn capture_trash_confirm_key(
     shell: &mut DesktopShellView,
     event: &KeyDownEvent,
     window: &mut Window,
     cx: &mut Context<DesktopShellView>,
 ) -> bool {
-    if !cx.has_global::<TrashConfirmations>() {
-        return false;
-    }
-    let shell_id = cx.entity_id();
-    cx.global_mut::<TrashConfirmations>()
-        .0
-        .retain(|_, (_, selection)| selection.upgrade().is_some());
-    let Some((location, owner)) = cx.global::<TrashConfirmations>().0.get(&shell_id) else {
-        return false;
-    };
-    let active = (location.pane_index(shell) == Some(shell.state.split.active_pane))
-        .then(|| owner.upgrade())
-        .flatten()
-        .filter(|selection| selection.read(cx).pending.is_some());
-    let Some(selection) = active else {
-        cx.global_mut::<TrashConfirmations>().0.remove(&shell_id);
+    let Some(selection) = active_trash_confirmation(shell, cx) else {
         return false;
     };
     let writable = !shell.state.store.is_readonly_sqlite();

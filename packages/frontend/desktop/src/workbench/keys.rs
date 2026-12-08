@@ -61,7 +61,7 @@ impl DesktopShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.cloud.dialog.is_some() {
+        if self.cloud.dialog.is_some() || crate::cloud::has_collab_overlay(self) {
             return;
         }
         if self.header_overlay.is_some() {
@@ -79,6 +79,40 @@ impl DesktopShellView {
         } else if self.title_edit.is_none() {
             self.handle_key_down(event, window, cx);
         }
+    }
+
+    /// Synchronize mounted editors and create a document in `mode`, respecting active overlays.
+    pub fn create_new_doc_in_mode(
+        &mut self,
+        mode: affine_store::directory::DocMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.has_blocking_modal()
+            || crate::views_extra::has_active_trash_confirm(self, cx)
+            || self.title_edit.is_some()
+            || self.page_header_overlay.is_some()
+            || self.editor_host.edgeless_capture_stage(cx).is_some()
+            || self
+                .editor_host
+                .presentation_stage(&self.state, window, cx)
+                .is_some()
+        {
+            return;
+        }
+        self.sync_editors(cx);
+        if !self.state.create_new_doc(mode).is_empty() {
+            cx.notify();
+        }
+    }
+
+    /// Synchronize mounted editors and create a document in the workspace default mode.
+    pub fn create_new_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.create_new_doc_in_mode(
+            crate::settings_modal::new_doc_default_mode(&self.state),
+            window,
+            cx,
+        );
     }
 }
 

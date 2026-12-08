@@ -529,12 +529,10 @@ impl DesktopShellView {
         if !(modifiers.platform || modifiers.control) || modifiers.alt || modifiers.shift {
             return;
         }
+        let is_mac = cx.platform_info().is_mac();
         match key {
-            "n" => {
-                self.editor_host.sync_all(&mut self.state.store, cx);
-                self.state
-                    .create_new_doc(crate::settings_modal::new_doc_default_mode(&self.state));
-            }
+            "n" if is_primary_cmd(modifiers, is_mac) => self.create_new_doc(window, cx),
+            "n" => return,
             "/" => self.toggle_sidebar(cx),
             "," => self.open_settings(window, cx),
             "k" => {

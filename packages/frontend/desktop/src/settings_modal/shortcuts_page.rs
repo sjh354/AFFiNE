@@ -46,6 +46,8 @@ static GENERAL_SHORTCUTS: &[Shortcut] = &[
     #[cfg(not(target_arch = "wasm32"))]
     shortcut_key!(shortcut_new_tab, "⌘T", "Ctrl+T"),
     #[cfg(not(target_arch = "wasm32"))]
+    shortcut_key!(shortcut_new_window, "⌘⇧N", "Ctrl+Shift+N"),
+    #[cfg(not(target_arch = "wasm32"))]
     shortcut_key!(shortcut_close_view, "⌘W", "Ctrl+W"),
     #[cfg(not(target_arch = "wasm32"))]
     shortcut_key!(shortcut_reopen_closed_tab, "⌘⇧T", "Ctrl+Shift+T"),
@@ -197,8 +199,15 @@ mod tests {
         };
         assert_eq!(find(true, "General", "Settings"), "⌘,");
         assert_eq!(find(false, "General", "Settings"), "Ctrl+,");
+        assert_eq!(find(true, "General", "New doc"), "⌘N");
+        assert_eq!(find(false, "General", "New doc"), "Ctrl+N");
         assert_eq!(find(true, "General", "Copy private link"), "⌘⇧C");
         assert_eq!(find(false, "General", "Copy private link"), "Ctrl+Shift+C");
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            assert_eq!(find(true, "General", "New window"), "⌘⇧N");
+            assert_eq!(find(false, "General", "New window"), "Ctrl+Shift+N");
+        }
         assert_eq!(find(true, "General", "New tab"), "⌘T");
         assert_eq!(find(false, "General", "New tab"), "Ctrl+T");
         assert_eq!(find(true, "General", "Next tab"), "⌃Tab / ⌘⌥]");

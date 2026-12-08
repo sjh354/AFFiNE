@@ -33,6 +33,7 @@ ui::actions!(
     affine_desktop,
     [
         Settings,
+        NewDoc,
         NewWindow,
         NewPage,
         NewEdgeless,
@@ -374,6 +375,11 @@ fn bind_menus(
             on_front_window(cx, move |window, cx| close_window(&windows, window, cx));
         }
     });
+    cx.on_action(move |_: &NewDoc, cx| {
+        on_front_window(cx, |window, cx| {
+            let _ = window.update(cx, |shell, window, cx| shell.create_new_doc(window, cx));
+        });
+    });
     cx.on_action(move |_: &NewWindow, cx| {
         let opened = pool
             .boot(None, system_theme(cx.window_appearance()))
@@ -382,28 +388,33 @@ fn bind_menus(
             eprintln!("AFFiNE could not open a new window: {error:#}");
         }
     });
-    let shell_action = move |cx: &mut App, act: fn(&mut DesktopShellView)| {
-        on_front_window(cx, move |window, cx| {
+    cx.on_action(move |_: &Settings, cx| {
+        on_front_window(cx, |window, cx| {
             let _ = window.update(cx, |shell, _, cx| {
-                act(shell);
+                shell.state_mut().open_settings();
                 shell.sync_editors(cx);
                 cx.notify();
             });
         });
-    };
-    cx.on_action(move |_: &Settings, cx| shell_action(cx, |s| s.state_mut().open_settings()));
+    });
     cx.on_action(move |_: &QuickSearch, cx| {
         on_front_window(cx, |window, cx| {
             let _ = window.update(cx, |shell, window, cx| shell.open_search(window, cx));
         });
     });
     cx.on_action(move |_: &NewPage, cx| {
-        shell_action(cx, |s| drop(s.state_mut().create_new_doc(DocMode::Page)))
+        on_front_window(cx, |window, cx| {
+            let _ = window.update(cx, |shell, window, cx| {
+                shell.create_new_doc_in_mode(DocMode::Page, window, cx);
+            });
+        });
     });
     cx.on_action(move |_: &NewEdgeless, cx| {
-        shell_action(cx, |s| {
-            drop(s.state_mut().create_new_doc(DocMode::Edgeless))
-        })
+        on_front_window(cx, |window, cx| {
+            let _ = window.update(cx, |shell, window, cx| {
+                shell.create_new_doc_in_mode(DocMode::Edgeless, window, cx);
+            });
+        });
     });
     // The editor and the shell take these keys themselves. A menu click sends the same key.
     let keystroke = move |cx: &mut App, source: &'static str| {
@@ -422,7 +433,8 @@ fn bind_menus(
     cx.on_action(move |_: &SelectAll, cx| keystroke(cx, "cmd-a"));
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-n", NewWindow, None),
+        KeyBinding::new("cmd-n", NewDoc, None),
+        KeyBinding::new("cmd-shift-n", NewWindow, None),
         KeyBinding::new("cmd-w", CloseView, None),
         KeyBinding::new("cmd-shift-w", CloseWindow, None),
         KeyBinding::new("cmd-,", Settings, None),
@@ -434,9 +446,11 @@ fn bind_menus(
             MenuItem::action("Quit AFFiNE", Quit),
         ]),
         Menu::new("File").items([
-            MenuItem::action("New Window", NewWindow),
+            MenuItem::action("New Doc", NewDoc),
             MenuItem::action("New Page", NewPage),
             MenuItem::action("New Edgeless", NewEdgeless),
+            MenuItem::separator(),
+            MenuItem::action("New Window", NewWindow),
             MenuItem::separator(),
             MenuItem::action("Close View", CloseView),
             MenuItem::action("Close Window", CloseWindow),
@@ -712,5 +726,66 @@ mod tests {
         });
         host.key("a");
         host.shell(|shell, _, _| assert_eq!(shell.state().quick_search.query, "a"));
+    }
+
+    #[test]
+    fn cmd_n_creates_a_doc_and_cmd_shift_n_opens_a_window() {
+        let host = Host::new("new-doc", 1, None);
+        let initial_docs = host.shell(|shell, _, _| shell.state().store.visible_docs().len());
+
+        type Step<'a> = &'a dyn Fn(&Host);
+        let ctrl_n = |host: &Host| host.key("ctrl-n");
+        let cmd_n_edgeless = |host: &Host| {
+            host.shell(|shell, _, _| {
+                shell.state_mut().default_doc_mode = DocMode::Edgeless;
+            });
+            host.key("cmd-n");
+        };
+        let cmd_shift_n = |host: &Host| host.key("cmd-shift-n");
+        let menu_new_doc = |host: &Host| host.menu(&NewDoc);
+        let menu_new_window = |host: &Host| host.menu(&NewWindow);
+
+        let steps: [(Step, usize, usize, Option<DocMode>); 5] = [
+            (&ctrl_n, 0, 1, None),
+            (&cmd_n_edgeless, 1, 1, Some(DocMode::Edgeless)),
+            (&cmd_shift_n, 1, 2, None),
+            (&menu_new_doc, 2, 2, Some(DocMode::Page)),
+            (&menu_new_window, 2, 3, None),
+        ];
+        for (index, (step, added_docs, expected_windows, expected_mode)) in
+            steps.into_iter().enumerate()
+        {
+            step(&host);
+            let windows = host.windows.borrow().len();
+            assert_eq!(windows, expected_windows, "step {index} windows");
+            let (docs, mode) = host.shell(|shell, _, _| {
+                let doc = shell.state().split.active().active_route().doc_id();
+                let mode = doc
+                    .and_then(|id| shell.state().store.get_doc(id))
+                    .unwrap()
+                    .meta
+                    .default_mode;
+                (shell.state().store.visible_docs().len(), mode)
+            });
+            assert_eq!(docs, initial_docs + added_docs, "step {index} docs");
+            if let Some(expected_mode) = expected_mode {
+                assert_eq!(mode, expected_mode, "step {index} mode");
+            }
+        }
+
+        // Open Settings and Quick Search modals gate Cmd+N on the host keymap.
+        let modal_open = |shell: &DesktopShellView| {
+            shell.state().quick_search.open || shell.state().modal.is_some()
+        };
+        for action in [&Settings as &dyn ui::Action, &QuickSearch] {
+            host.menu(action);
+            assert!(host.shell(|shell, _, _| modal_open(shell)));
+            host.key("cmd-n");
+            host.shell(|shell, _, _| {
+                assert_eq!(shell.state().store.visible_docs().len(), initial_docs + 2);
+                assert!(modal_open(shell));
+            });
+            host.key("escape");
+        }
     }
 }

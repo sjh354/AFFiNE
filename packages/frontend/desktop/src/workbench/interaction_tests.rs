@@ -322,7 +322,8 @@ fn workbench_buttons_close_an_inactive_tab_and_confirm_before_moving_the_page_to
         assert_eq!(view.state.split.active().tabs.len(), 2);
         view.state.split.active().active_tab().id
     });
-    app.key("ctrl-n");
+    let is_mac = app.shell(|_, _, cx| cx.platform_info().is_mac());
+    app.key(if is_mac { "cmd-n" } else { "ctrl-n" });
     let new_id = app.shell(|view, _, _| {
         let pane = view.state.split.active();
         assert_eq!(pane.tabs.len(), 2);
@@ -409,7 +410,16 @@ fn workbench_shortcuts_and_sidebar_use_the_selected_default_mode() {
             view.state.store.visible_docs().len(),
         )
     });
-    for key in ["cmd-shift-l", "cmd-shift-n", "cmd-j", "cmd-\\"] {
+    let is_mac = app.shell(|_, _, cx| cx.platform_info().is_mac());
+    let primary_new_doc = if is_mac { "cmd-n" } else { "ctrl-n" };
+    let non_primary_new_doc = if is_mac { "ctrl-n" } else { "cmd-n" };
+    for key in [
+        non_primary_new_doc,
+        "cmd-shift-l",
+        "cmd-shift-n",
+        "cmd-j",
+        "cmd-\\",
+    ] {
         app.key(key);
         app.shell(|view, _, _| {
             assert_eq!(view.state.theme, original.0, "{key}");
@@ -429,8 +439,7 @@ fn workbench_shortcuts_and_sidebar_use_the_selected_default_mode() {
     app.click("desktop.settings.close");
 
     for (key, button, mode) in [
-        (Some("cmd-n"), "", DocMode::Edgeless),
-        (Some("ctrl-n"), "", DocMode::Edgeless),
+        (Some(primary_new_doc), "", DocMode::Edgeless),
         (None, "desktop.sidebar.new_page", DocMode::Edgeless),
         (None, "desktop.sidebar.menu_new_page", DocMode::Page),
     ] {
@@ -1623,5 +1632,111 @@ mod web_parity {
                 .save(dir.join(format!("{phase}-shortcuts-{tag}.png")))
                 .expect("save settings");
         }
+    }
+
+    #[test]
+    fn new_doc_shortcut_uses_platform_primary_modifier_and_respects_gates() {
+        let app = Workbench::new(1280, 800);
+        let is_mac = app.shell(|_, _, cx| cx.platform_info().is_mac());
+        let primary = if is_mac { "cmd-n" } else { "ctrl-n" };
+        let non_primary = if is_mac { "ctrl-n" } else { "cmd-n" };
+
+        for key in [
+            non_primary,
+            "cmd-shift-n",
+            "ctrl-shift-n",
+            "cmd-alt-n",
+            "ctrl-alt-n",
+            "cmd-ctrl-n",
+        ] {
+            let before = app.shell(|view, _, _| {
+                (
+                    view.state.store.visible_docs().len(),
+                    view.state.split.active().active_route().clone(),
+                )
+            });
+            app.key(key);
+            app.shell(|view, _, _| {
+                assert_eq!(view.state.store.visible_docs().len(), before.0, "{key}");
+                assert_eq!(view.state.split.active().active_route(), &before.1, "{key}");
+            });
+        }
+
+        for mode in [DocMode::Page, DocMode::Edgeless] {
+            app.shell(|view, _, cx| {
+                view.state.default_doc_mode = mode;
+                cx.notify();
+            });
+            app.window.request_frame();
+            let before = app.shell(|view, _, _| view.state.store.visible_docs().len());
+            app.key(primary);
+            app.shell(|view, _, _| {
+                let doc = view
+                    .state
+                    .split
+                    .active()
+                    .active_route()
+                    .doc_id()
+                    .expect("created doc");
+                assert_eq!(view.state.store.visible_docs().len(), before + 1);
+                assert_eq!(
+                    view.state.store.get_doc(doc).unwrap().meta.default_mode,
+                    mode
+                );
+            });
+        }
+
+        // Settings, Quick Search, collab overlays, and read-only workspaces gate the shortcut.
+        app.shell(|view, window, cx| view.open_settings(window, cx));
+        app.window.request_frame();
+        let before_settings = app.shell(|view, _, _| view.state.store.visible_docs().len());
+        app.key(primary);
+        app.shell(|view, _, _| {
+            assert_eq!(view.state.store.visible_docs().len(), before_settings);
+            assert!(matches!(view.state.modal, Some(DesktopModal::Settings)));
+        });
+        app.key("escape");
+
+        app.shell(|view, window, cx| view.open_search(window, cx));
+        app.window.request_frame();
+        let before_search = app.shell(|view, _, _| view.state.store.visible_docs().len());
+        app.key(primary);
+        app.shell(|view, _, _| {
+            assert_eq!(view.state.store.visible_docs().len(), before_search);
+            assert!(view.state.quick_search.open);
+        });
+        app.key("escape");
+
+        app.shell(|view, window, cx| {
+            view.cloud.notifications.visible = true;
+            view.create_new_doc(window, cx);
+            cx.notify();
+        });
+        app.window.request_frame();
+        let before_collab = app.shell(|view, _, _| view.state.store.visible_docs().len());
+        app.key(primary);
+        app.shell(|view, _, _| {
+            assert_eq!(view.state.store.visible_docs().len(), before_collab);
+            assert!(view.cloud.notifications.visible);
+            view.cloud.notifications.visible = false;
+        });
+
+        let mut source = crate::DesktopDocStore::seed_showcase("2026-12-02");
+        let backup = source.export_quick_workspace_backup(0).unwrap();
+        let ro_path =
+            std::env::temp_dir().join(format!("interaction-ro-{}.affine", std::process::id()));
+        std::fs::write(&ro_path, backup.bytes).unwrap();
+        let (ro_store, _) = crate::sqlite_loader::open_sqlite_workspace(&ro_path).unwrap();
+        assert!(ro_store.is_readonly_sqlite());
+        let ro_state =
+            DesktopAppState::from_doc_store_in_memory(ro_store, ThemeMode::Light, "2026-12-02");
+        let ro_app = Workbench::with_state(ro_state, 1280, 800);
+        let before_ro = ro_app.shell(|view, _, _| view.state.store.visible_docs().len());
+        ro_app.key(primary);
+        ro_app.shell(|view, _, _| {
+            assert_eq!(view.state.store.visible_docs().len(), before_ro);
+        });
+        drop(ro_app);
+        let _ = std::fs::remove_file(&ro_path);
     }
 }
