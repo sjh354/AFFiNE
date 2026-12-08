@@ -359,12 +359,14 @@ fn native_auth_server_version_gate_covers_cached_unknown_and_unavailable() {
                     name: "Self-Hosted".to_owned(),
                     version: "0.27.4".to_owned(),
                     captcha_required: false,
+                    capabilities: None,
                     config: None,
                 }),
                 ProbeOutcome::SupportedProbe | ProbeOutcome::CachedUnsupported => Ok(ServerProbe {
                     name: "Self-Hosted".to_owned(),
                     version: "0.28.0".to_owned(),
                     captcha_required: false,
+                    capabilities: None,
                     config: None,
                 }),
                 ProbeOutcome::UnavailableProbe => Err(RemoteError::TransientNetwork),
@@ -472,6 +474,7 @@ fn native_auth_server_version_gate_covers_cached_unknown_and_unavailable() {
             name: "Self-Hosted".to_owned(),
             version: "0.28.0".to_owned(),
             captcha_required: false,
+            capabilities: None,
             config: None,
         }),
     );
@@ -528,6 +531,7 @@ fn native_auth_server_version_gate_covers_cached_unknown_and_unavailable() {
             name: "Self-Hosted A".to_owned(),
             version: "0.28.0".to_owned(),
             captcha_required: false,
+            capabilities: None,
             config: None,
         }),
     );
@@ -884,6 +888,7 @@ impl ServerProbePort for OriginRoutingProbeHost {
                 name: "Captcha Server".to_owned(),
                 version: "0.28.0".to_owned(),
                 captcha_required: true,
+                capabilities: None,
                 config: self.captcha_config.clone(),
             })));
         }
@@ -891,6 +896,7 @@ impl ServerProbePort for OriginRoutingProbeHost {
             name: "Unsupported Server".to_owned(),
             version: "0.27.4".to_owned(),
             captcha_required: false,
+            capabilities: None,
             config: None,
         })))
     }
@@ -964,6 +970,7 @@ fn native_probe_checkout_contention_fails_closed_and_propagates_captcha() {
             name: "Hang A".to_owned(),
             version: "0.28.0".to_owned(),
             captcha_required: false,
+            capabilities: None,
             config: None,
         }),
     );

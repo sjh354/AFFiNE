@@ -181,6 +181,7 @@ impl ServerProbePort for Host {
                 name: "AFFiNE Cloud".into(),
                 version: "0.27.5".into(),
                 captcha_required,
+                capabilities: None,
                 config: Some(config),
             })
         })

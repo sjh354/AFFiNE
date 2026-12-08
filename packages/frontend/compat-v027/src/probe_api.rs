@@ -113,6 +113,9 @@ impl<T: RawHttpTransport> ServerProbePort for CompatV027Adapter<T> {
                 .filter_map(Value::as_str)
                 .collect();
             let captcha_required = features.contains(&"Captcha");
+            let capabilities = config["type"]
+                .as_str()
+                .and_then(|kind| decode_server_capabilities(kind, features.iter().copied()).ok());
             let providers = if features.contains(&"OAuth") {
                 let oauth = self
                     .server_config(origin, "oauthProviders", OAUTH_PROVIDERS)
@@ -129,6 +132,7 @@ impl<T: RawHttpTransport> ServerProbePort for CompatV027Adapter<T> {
                 name,
                 version,
                 captcha_required,
+                capabilities,
                 config: Some(config),
             })
         })
@@ -230,6 +234,10 @@ mod tests {
                 name: "Team".into(),
                 version: "0.27.5".into(),
                 captcha_required: true,
+                capabilities: Some(ServerCapabilities {
+                    deployment: ServerDeployment::Selfhosted,
+                    has_payment: false,
+                }),
                 config: Some(expected),
             })
         );
@@ -242,17 +250,65 @@ mod tests {
         .await;
         let probed = result.unwrap();
         assert!(!probed.captcha_required);
+        assert_eq!(
+            probed.capabilities,
+            Some(ServerCapabilities {
+                deployment: ServerDeployment::Selfhosted,
+                has_payment: true,
+            })
+        );
         assert_eq!(probed.config.unwrap()["oauthProviders"], json!([]));
         assert_eq!(operations, ["serverConfig"]);
 
-        let mut compat_type = config("0.27.5", &["Payment"]);
-        compat_type["type"] = json!("Cloud");
-        let (result, _) = probe(vec![reply(
-            200,
-            json!({ "data": { "serverConfig": compat_type } }),
-        )])
-        .await;
-        assert!(result.is_ok());
+        for (kind, features, expected_caps, expected_captcha) in [
+            (
+                Some("Affine"),
+                ["Payment", "OAuth", "Captcha"].as_slice(),
+                Some(ServerCapabilities {
+                    deployment: ServerDeployment::Cloud,
+                    has_payment: true,
+                }),
+                true,
+            ),
+            (
+                Some("Cloud"),
+                ["Payment"].as_slice(),
+                Some(ServerCapabilities {
+                    deployment: ServerDeployment::Cloud,
+                    has_payment: true,
+                }),
+                false,
+            ),
+            (
+                Some("Selfhosted"),
+                ["Captcha"].as_slice(),
+                Some(ServerCapabilities {
+                    deployment: ServerDeployment::Selfhosted,
+                    has_payment: false,
+                }),
+                true,
+            ),
+            (None, ["Payment"].as_slice(), None, false),
+            (Some("EnterpriseV9"), ["Payment"].as_slice(), None, false),
+        ] {
+            let mut body = config("0.27.5", features);
+            if let Some(kind) = kind {
+                body["type"] = json!(kind);
+            } else {
+                body.as_object_mut().unwrap().remove("type");
+            }
+            let mut replies = vec![reply(200, json!({ "data": { "serverConfig": body } }))];
+            if features.contains(&"OAuth") {
+                replies.push(reply(
+                    200,
+                    json!({ "data": { "serverConfig": { "oauthProviders": ["Google"] } } }),
+                ));
+            }
+            let (result, _) = probe(replies).await;
+            let probed = result.expect("probe must not fail on missing or unknown deployment type");
+            assert_eq!(probed.capabilities, expected_caps, "{kind:?}");
+            assert_eq!(probed.captcha_required, expected_captcha, "{kind:?}");
+        }
     }
 
     #[test]

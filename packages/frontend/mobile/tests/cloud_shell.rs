@@ -203,6 +203,7 @@ impl ServerProbePort for MockProbePort {
             name: "Self-Hosted".to_string(),
             version: "0.27.5".to_string(),
             captcha_required: false,
+            capabilities: None,
             config: Some(serde_json::json!({ "serverName": "Self-Hosted" })),
         })))
     }
@@ -995,6 +996,7 @@ impl ServerProbePort for PendingProbeProxy {
                 name: "Self-Hosted".into(),
                 version: "0.27.5".into(),
                 captcha_required: false,
+                capabilities: None,
                 config: Some(serde_json::json!({ "version": "0.27.5" })),
             })
         });
@@ -1988,6 +1990,7 @@ fn add_server_and_sign_in_enforce_version_0275_and_preserve_registry_and_platfor
         name: "Legacy".into(),
         version: "0.27.4".into(),
         captcha_required: false,
+        capabilities: None,
         config: None,
     }));
     platform.run_until_parked();
@@ -2030,6 +2033,7 @@ fn add_server_and_sign_in_enforce_version_0275_and_preserve_registry_and_platfor
         name: "Old Official".into(),
         version: "0.27.4".into(),
         captcha_required: false,
+        capabilities: None,
         config: None,
     }));
     click_el("mobile.sheet.sign_in.continue_btn");

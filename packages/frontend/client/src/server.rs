@@ -18,7 +18,10 @@ use serde_json::Value;
 use crate::{
     ClientError, ClientResult,
     host::{BuildChannel, HostKind, PlatformKind},
-    remote::{RemoteError, ServerProbe, ServerProbePort, ensure_supported_server_version},
+    remote::{
+        RemoteError, ServerCapabilities, ServerProbe, ServerProbePort,
+        ensure_supported_server_version,
+    },
 };
 
 /// Built-in official AFFiNE Cloud server identifier matching `BUILD_IN_SERVERS`.
@@ -54,7 +57,29 @@ pub struct ServerEntry {
     pub is_self_hosted: bool,
     pub built_in: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<ServerCapabilities>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captcha_required: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<Value>,
+}
+
+impl ServerEntry {
+    /// Return the typed capabilities cached from the latest probe, if available.
+    pub fn cached_capabilities(&self) -> Option<&ServerCapabilities> {
+        self.capabilities.as_ref()
+    }
+
+    /// Return whether the latest probe reported a captcha gate for sign-in emails.
+    pub fn captcha_required(&self) -> bool {
+        self.captcha_required.unwrap_or(false)
+    }
+
+    fn apply_probe(&mut self, probe: &ServerProbe) {
+        self.capabilities = probe.capabilities;
+        self.captcha_required = Some(probe.captcha_required);
+        self.config = Some(verified_config(probe));
+    }
 }
 
 /// Device-neutral server registry enforcing `F3` (no cross-origin self-hosted server addition on Web).
@@ -75,6 +100,8 @@ impl ServerRegistry {
                 base_url,
                 is_self_hosted: false,
                 built_in: true,
+                capabilities: None,
+                captcha_required: None,
                 config: None,
             }],
         }
@@ -148,9 +175,10 @@ impl ServerRegistry {
         let origin = self.validate_endpoint(raw)?;
         let probe = port.probe(&origin).await?;
         ensure_supported_server_version(&probe.version)?;
-        let entry =
-            self.add_self_hosted_server(id, origin.as_str(), Some(verified_config(&probe)))?;
-        Ok((probe, entry))
+        let _ = self.add_self_hosted_server(id, origin.as_str(), None)?;
+        let pos = self.servers.len() - 1;
+        self.servers[pos].apply_probe(&probe);
+        Ok((probe, &self.servers[pos]))
     }
 
     pub fn list(&self) -> &[ServerEntry] {
@@ -194,6 +222,8 @@ impl ServerRegistry {
             base_url: normalized,
             is_self_hosted: true,
             built_in: false,
+            capabilities: None,
+            captcha_required: None,
             config,
         });
         Ok(&self.servers[pos])
@@ -237,7 +267,7 @@ impl ServerRegistry {
         };
         match checked {
             Ok(probe) => {
-                entry.config = Some(verified_config(&probe));
+                entry.apply_probe(&probe);
                 Ok(probe)
             }
             Err((RemoteError::UnsupportedServerVersion, version)) => {
@@ -246,6 +276,8 @@ impl ServerRegistry {
                     _ => serde_json::Map::new(),
                 };
                 config.insert("version".into(), Value::String(version));
+                entry.capabilities = None;
+                entry.captcha_required = None;
                 entry.config = Some(Value::Object(config));
                 Err(RemoteError::UnsupportedServerVersion.into())
             }
@@ -616,7 +648,11 @@ mod tests {
                     Ok(ServerProbe {
                         name: "Team".into(),
                         version,
-                        captcha_required: false,
+                        captcha_required: true,
+                        capabilities: Some(ServerCapabilities {
+                            deployment: crate::remote::ServerDeployment::Selfhosted,
+                            has_payment: false,
+                        }),
                         config: Some(serde_json::json!({ "name": "Team" })),
                     })
                 })
@@ -635,6 +671,15 @@ mod tests {
         .unwrap();
         assert_eq!(report.name, "Team");
         assert_eq!(entry.base_url, "https://team.example.com");
+        assert_eq!(
+            entry.cached_capabilities(),
+            Some(&ServerCapabilities {
+                deployment: crate::remote::ServerDeployment::Selfhosted,
+                has_payment: false,
+            })
+        );
+        assert_eq!(entry.captcha_required, Some(true));
+        assert!(entry.captcha_required());
         assert_eq!(
             entry.config,
             Some(serde_json::json!({ "name": "Team", "version": "0.27.5" }))
@@ -684,5 +729,40 @@ mod tests {
                 "https://old.example.com",
             ]
         );
+    }
+
+    #[test]
+    fn server_entry_round_trips_capabilities_and_loads_legacy_json() {
+        let caps = ServerCapabilities {
+            deployment: crate::remote::ServerDeployment::Cloud,
+            has_payment: true,
+        };
+        let entry = ServerEntry {
+            id: DEFAULT_CLOUD_SERVER_ID.into(),
+            base_url: "https://app.affine.pro".into(),
+            is_self_hosted: false,
+            built_in: true,
+            capabilities: Some(caps),
+            captcha_required: Some(true),
+            config: Some(serde_json::json!({ "version": "0.27.5" })),
+        };
+        let encoded = serde_json::to_string(&entry).unwrap();
+        let decoded: ServerEntry = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, entry);
+        assert_eq!(decoded.cached_capabilities(), Some(&caps));
+        assert!(decoded.captcha_required());
+
+        let legacy_json = serde_json::json!({
+            "id": "self-1",
+            "baseUrl": "https://notes.example.com",
+            "isSelfHosted": true,
+            "builtIn": false,
+            "config": { "version": "0.27.5" }
+        })
+        .to_string();
+        let legacy: ServerEntry = serde_json::from_str(&legacy_json).unwrap();
+        assert_eq!(legacy.cached_capabilities(), None);
+        assert_eq!(legacy.captcha_required, None);
+        assert!(!legacy.captcha_required());
     }
 }

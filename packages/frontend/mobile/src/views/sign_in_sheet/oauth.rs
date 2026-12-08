@@ -186,6 +186,8 @@ mod tests {
             base_url: "https://cloud.example.com".to_string(),
             is_self_hosted: true,
             built_in: false,
+            capabilities: None,
+            captcha_required: None,
             config,
         }
     }

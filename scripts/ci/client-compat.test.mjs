@@ -377,6 +377,18 @@ void test('the source gate confines billing and license wire syntax to the adapt
       '"mutation createSelfhostCustomerPortal($workspaceId: String!) { createSelfhostWorkspaceCustomerPortal(workspaceId: $workspaceId) }"',
       1,
     ],
+    [
+      '"mutation activateLicense($workspaceId: String!, $license: String!) { activateLicense(workspaceId: $workspaceId, license: $license) { quantity } }"',
+      1,
+    ],
+    [
+      '"mutation installLicense($workspaceId: String!, $license: Upload!) { installLicense(workspaceId: $workspaceId, license: $license) { quantity } }"',
+      1,
+    ],
+    [
+      '"mutation deactivateLicense($workspaceId: String!) { deactivateLicense(workspaceId: $workspaceId) }"',
+      1,
+    ],
     ['invoices(take: $take, skip: $skip) { amount }', 1],
     ['invoiceCount', 1],
     ['nextBillAt', 1],

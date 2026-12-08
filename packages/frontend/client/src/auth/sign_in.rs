@@ -98,8 +98,9 @@ impl SignInFlow {
 
     /// Start a sign-in on a registered server. The stored config must report a supported
     /// `version`; only the built-in official server can start before its first probe. The
-    /// `Captcha` feature of the config turns on the captcha gate. Refresh an entry without a
-    /// version with [`ServerRegistry::refresh_server_config`](crate::ServerRegistry) first.
+    /// cached `captcha_required` flag from the latest probe turns on the captcha gate. Refresh
+    /// an entry without a version with
+    /// [`ServerRegistry::refresh_server_config`](crate::ServerRegistry) first.
     pub fn for_server_entry(entry: &ServerEntry) -> ClientResult<Self> {
         let origin = CanonicalOrigin::parse(&entry.base_url)
             .map_err(|_| ClientError::InvalidServerUrl(entry.base_url.clone()))?;
@@ -109,11 +110,7 @@ impl SignInFlow {
             None if entry.built_in && !entry.is_self_hosted => {}
             None => return Err(RemoteError::UnsupportedServerVersion.into()),
         }
-        let captcha_required = config
-            .and_then(|config| config.get("features"))
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|features| features.iter().any(|feature| feature == "Captcha"));
-        Ok(Self::new(origin, captcha_required))
+        Ok(Self::new(origin, entry.captcha_required()))
     }
 
     pub fn step(&self) -> &SignInStep {
@@ -396,6 +393,7 @@ mod tests {
             name: "AFFiNE Cloud".into(),
             version: version.into(),
             captcha_required,
+            capabilities: None,
             config: None,
         }
     }
@@ -408,13 +406,16 @@ mod tests {
     #[test]
     fn probed_and_stored_servers_start_a_sign_in_only_on_a_supported_version() {
         let origin = CanonicalOrigin::parse("https://app.affine.pro").unwrap();
-        let entry = |config: Option<serde_json::Value>| ServerEntry {
-            id: "team".into(),
-            base_url: "https://app.affine.pro".into(),
-            is_self_hosted: true,
-            built_in: false,
-            config,
-        };
+        let entry =
+            |config: Option<serde_json::Value>, captcha_required: Option<bool>| ServerEntry {
+                id: "team".into(),
+                base_url: "https://app.affine.pro".into(),
+                is_self_hosted: true,
+                built_in: false,
+                capabilities: None,
+                captcha_required,
+                config,
+            };
         let unsupported =
             || ClientError::Remote(crate::remote::RemoteError::UnsupportedServerVersion);
         for (version, supported) in [
@@ -430,10 +431,10 @@ mod tests {
         ] {
             let probed = SignInFlow::for_probe(origin.clone(), &probe(version, true))
                 .map(|flow| (flow.captcha_required, flow.step().clone()));
-            let stored = SignInFlow::for_server_entry(&entry(Some(serde_json::json!({
-                "version": version,
-                "features": ["OAuth", "Captcha"],
-            }))))
+            let stored = SignInFlow::for_server_entry(&entry(
+                Some(serde_json::json!({ "version": version })),
+                Some(true),
+            ))
             .map(|flow| (flow.captcha_required, flow.step().clone()));
             let expected = if supported {
                 Ok((true, SignInStep::Idle))
@@ -443,36 +444,35 @@ mod tests {
             assert_eq!(probed, expected, "{version:?}");
             assert_eq!(stored, expected, "{version:?}");
         }
-        let official = |config| ServerEntry {
+        let official = |config, captcha_required| ServerEntry {
             id: crate::DEFAULT_CLOUD_SERVER_ID.into(),
             built_in: true,
             is_self_hosted: false,
-            ..entry(config)
+            ..entry(config, captcha_required)
         };
         for (entry, expected) in [
-            (official(None), Ok(false)),
+            (official(None, None), Ok(false)),
+            (official(None, Some(true)), Ok(true)),
+            (official(None, Some(false)), Ok(false)),
             (
-                official(Some(serde_json::json!({ "features": ["Captcha"] }))),
-                Ok(true),
+                official(Some(serde_json::json!({ "version": "0.28.0" })), None),
+                Ok(false),
             ),
             (
-                official(Some(serde_json::json!({ "version": "0.27.4" }))),
+                official(Some(serde_json::json!({ "version": "0.27.4" })), Some(true)),
                 Err(unsupported()),
             ),
-            (entry(None), Err(unsupported())),
+            (entry(None, None), Err(unsupported())),
+            (entry(None, Some(true)), Err(unsupported())),
             (
-                entry(Some(serde_json::json!({ "features": ["Captcha"] }))),
-                Err(unsupported()),
-            ),
-            (
-                entry(Some(serde_json::json!({ "version": null }))),
+                entry(Some(serde_json::json!({ "version": null })), Some(true)),
                 Err(unsupported()),
             ),
         ] {
             let started = SignInFlow::for_server_entry(&entry).map(|flow| flow.captcha_required);
             assert_eq!(started, expected, "{entry:?}");
         }
-        let mut invalid = entry(None);
+        let mut invalid = entry(None, None);
         invalid.base_url = "notes.example.com".into();
         assert_eq!(
             SignInFlow::for_server_entry(&invalid).map(|_| ()),
@@ -492,10 +492,11 @@ mod tests {
                     name: "Team".into(),
                     version: version.into(),
                     captcha_required: true,
-                    config: Some(serde_json::json!({
-                        "version": version,
-                        "features": ["Captcha"],
-                    })),
+                    capabilities: Some(crate::remote::ServerCapabilities {
+                        deployment: crate::remote::ServerDeployment::Selfhosted,
+                        has_payment: false,
+                    }),
+                    config: None,
                 });
                 Box::pin(async move { reply })
             }
@@ -585,7 +586,11 @@ mod tests {
                     Ok(ServerProbe {
                         name: "Team".into(),
                         version: "0.27.5-beta.5".into(),
-                        captcha_required: false,
+                        captcha_required: true,
+                        capabilities: Some(crate::remote::ServerCapabilities {
+                            deployment: crate::remote::ServerDeployment::Selfhosted,
+                            has_payment: false,
+                        }),
                         config: None,
                     })
                 })
@@ -603,8 +608,19 @@ mod tests {
             Some(serde_json::json!({ "version": "0.27.5-beta.5" }))
         );
         assert_eq!(
-            SignInFlow::for_server_entry(&reopened).map(|flow| flow.origin),
-            Ok(CanonicalOrigin::parse("https://team.example.com").unwrap())
+            reopened.cached_capabilities(),
+            Some(&crate::remote::ServerCapabilities {
+                deployment: crate::remote::ServerDeployment::Selfhosted,
+                has_payment: false,
+            })
+        );
+        assert_eq!(
+            SignInFlow::for_server_entry(&reopened)
+                .map(|flow| (flow.origin, flow.captcha_required)),
+            Ok((
+                CanonicalOrigin::parse("https://team.example.com").unwrap(),
+                true
+            ))
         );
     }
 

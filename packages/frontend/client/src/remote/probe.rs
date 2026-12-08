@@ -1,4 +1,5 @@
 use affine_store::CanonicalOrigin;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{RemoteError, RemoteFuture};
@@ -13,11 +14,13 @@ pub struct ServerProbe {
     pub name: String,
     pub version: String,
     pub captcha_required: bool,
+    pub capabilities: Option<ServerCapabilities>,
     pub config: Option<Value>,
 }
 
 /// Whether a server runs as managed AFFiNE Cloud or a self-hosted instance.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum ServerDeployment {
     #[default]
     Cloud,
@@ -25,7 +28,8 @@ pub enum ServerDeployment {
 }
 
 /// Typed deployment and payment capabilities reported by a server.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ServerCapabilities {
     pub deployment: ServerDeployment,
     pub has_payment: bool,

@@ -262,6 +262,7 @@ impl ServerProbePort for PendingOnceCloudHost {
                 name: "AFFiNE Cloud".into(),
                 version: "canary".into(),
                 captcha_required: false,
+                capabilities: None,
                 config: None,
             })
         })

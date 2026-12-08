@@ -5,8 +5,8 @@ use std::collections::VecDeque;
 use affine_client::remote::{
     AccountBilling, BillingInterval, BillingPort, BillingProvider, CloudPlan, InvoiceInfo,
     InvoicePage, InvoiceStatus, LicenseVariant, MAX_BILLING_INVOICE_PAGE_SIZE, PlanPrice,
-    RemoteError, RemoteFuture, ServerCapabilities, ServerDeployment, SubscriptionInfo,
-    SubscriptionStatus, WorkspaceBilling, WorkspaceLicense,
+    RemoteError, RemoteFuture, ServerCapabilities, ServerDeployment, ServerProbePort,
+    SubscriptionInfo, SubscriptionStatus, WorkspaceBilling, WorkspaceLicense,
 };
 use affine_compat_v027::{
     CompatV027Adapter,
@@ -136,6 +136,104 @@ async fn server_capabilities_decodes_deployment_and_payment_feature() {
             "serverCapabilities",
             "serverCapabilities",
             "serverCapabilities"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn probe_decodes_typed_capabilities_and_tolerates_missing_or_unknown_deployment_type() {
+    let origin = origin();
+    let mut adapter = web([
+        data(json!({
+            "serverConfig": {
+                "version": "0.27.5",
+                "name": "AFFiNE Cloud",
+                "type": "Affine",
+                "features": ["Payment", "OAuth", "Captcha"]
+            }
+        })),
+        data(json!({ "serverConfig": { "oauthProviders": ["Google"] } })),
+        data(json!({
+            "serverConfig": {
+                "version": "0.27.5",
+                "name": "Cloud Alias",
+                "type": "Cloud",
+                "features": ["Payment"]
+            }
+        })),
+        data(json!({
+            "serverConfig": {
+                "version": "0.27.5",
+                "name": "Team",
+                "type": "Selfhosted",
+                "features": ["Captcha"]
+            }
+        })),
+        data(json!({
+            "serverConfig": {
+                "version": "0.27.5",
+                "name": "Legacy Mock",
+                "features": ["Payment"]
+            }
+        })),
+        data(json!({
+            "serverConfig": {
+                "version": "0.27.5",
+                "name": "Future Server",
+                "type": "EnterpriseV9",
+                "features": ["Payment"]
+            }
+        })),
+    ]);
+
+    let affine = adapter.probe(&origin).await.unwrap();
+    assert_eq!(
+        affine.capabilities,
+        Some(ServerCapabilities {
+            deployment: ServerDeployment::Cloud,
+            has_payment: true,
+        })
+    );
+    assert!(affine.captcha_required);
+
+    let cloud = adapter.probe(&origin).await.unwrap();
+    assert_eq!(
+        cloud.capabilities,
+        Some(ServerCapabilities {
+            deployment: ServerDeployment::Cloud,
+            has_payment: true,
+        })
+    );
+    assert!(!cloud.captcha_required);
+
+    let selfhosted = adapter.probe(&origin).await.unwrap();
+    assert_eq!(
+        selfhosted.capabilities,
+        Some(ServerCapabilities {
+            deployment: ServerDeployment::Selfhosted,
+            has_payment: false,
+        })
+    );
+    assert!(selfhosted.captcha_required);
+
+    let missing_type = adapter.probe(&origin).await.unwrap();
+    assert_eq!(missing_type.capabilities, None);
+    assert!(!missing_type.captcha_required);
+
+    let unknown_type = adapter.probe(&origin).await.unwrap();
+    assert_eq!(unknown_type.capabilities, None);
+    assert!(!unknown_type.captcha_required);
+
+    let sent = operations(adapter);
+    assert_eq!(
+        sent.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+        [
+            "serverConfig",
+            "oauthProviders",
+            "serverConfig",
+            "serverConfig",
+            "serverConfig",
+            "serverConfig"
         ]
     );
 }
