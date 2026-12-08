@@ -42,12 +42,89 @@ export function createDesktopCloud(env, origin, locks, flush, search) {
   });
   const cookieAccount = () => readCookieValue('affine_user_id', env.document);
   const auth = env.__AFFINE_WEB_AUTH__;
+  const workspaceNamesKey = userId =>
+    `affine:desktop:workspace-names:${origin}:${userId}`;
+  const isForbiddenNameKey = key =>
+    key === '__proto__' || key === 'constructor' || key === 'prototype';
+  const readWorkspaceNames = userId => {
+    const clean = Object.create(null);
+    if (!userId || !env.localStorage) return clean;
+    try {
+      const raw = env.localStorage.getItem(workspaceNamesKey(userId));
+      if (!raw) return clean;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return clean;
+      }
+      for (const [key, value] of Object.entries(parsed)) {
+        if (!isForbiddenNameKey(key) && typeof value === 'string') {
+          clean[key] = value;
+        }
+      }
+      return clean;
+    } catch {
+      return clean;
+    }
+  };
   let pendingFlow;
   let cancelFlow;
 
   return {
     vault: { ...vault, revision: getVaultRevision },
     cookieAccount,
+    loadWorkspaceNames(userId) {
+      return Object.entries(readWorkspaceNames(userId)).filter(
+        ([id, name]) =>
+          typeof id === 'string' &&
+          id.length > 0 &&
+          !isForbiddenNameKey(id) &&
+          typeof name === 'string' &&
+          name.trim().length > 0
+      );
+    },
+    saveWorkspaceName(userId, id, name) {
+      if (!userId || !id || isForbiddenNameKey(id) || !env.localStorage) return;
+      const trimmed = typeof name === 'string' ? name.trim().slice(0, 256) : '';
+      if (!trimmed) return;
+      try {
+        const current = readWorkspaceNames(userId);
+        current[id] = trimmed;
+        const entries = Object.entries(current).slice(-256);
+        env.localStorage.setItem(
+          workspaceNamesKey(userId),
+          JSON.stringify(Object.fromEntries(entries))
+        );
+      } catch {
+        // Private mode or full storage keeps the session working in memory.
+      }
+    },
+    removeWorkspaceName(userId, id) {
+      if (!userId || !id || isForbiddenNameKey(id) || !env.localStorage) return;
+      try {
+        const current = readWorkspaceNames(userId);
+        if (!(id in current)) return;
+        delete current[id];
+        const entries = Object.entries(current);
+        if (entries.length === 0) {
+          env.localStorage.removeItem(workspaceNamesKey(userId));
+        } else {
+          env.localStorage.setItem(
+            workspaceNamesKey(userId),
+            JSON.stringify(Object.fromEntries(entries))
+          );
+        }
+      } catch {
+        // Ignore storage errors in restricted browser contexts.
+      }
+    },
+    clearWorkspaceNames(userId) {
+      if (!userId || !env.localStorage) return;
+      try {
+        env.localStorage.removeItem(workspaceNamesKey(userId));
+      } catch {
+        // Ignore storage removal errors in restricted browser contexts.
+      }
+    },
     waitForSync: () => new Promise(resolve => env.setTimeout(resolve, 250)),
     localCopy: {
       persist: (id, docs, blobs) =>
@@ -99,7 +176,7 @@ export function createDesktopCloud(env, origin, locks, flush, search) {
         id,
         account: { origin, userId },
         indexedDB: env.indexedDB,
-        BroadcastChannel: env.BroadcastChannel,
+        BroadcastChannelImpl: env.BroadcastChannel,
       };
       const writer = env.crypto.randomUUID();
       let version = 0;

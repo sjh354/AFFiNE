@@ -25,6 +25,7 @@ mod replica;
 mod sockets;
 pub mod transport;
 pub mod vault;
+mod workspace_names;
 
 #[cfg(test)]
 mod replica_tests;
@@ -44,16 +45,16 @@ use std::{
 use affine_client::{
     host::PlatformKind,
     remote::{
-        BlobManagementPort, ByteStreamPort, PublicDocAddress, PublicDocBlob, PublicDocBundle,
-        PublicDocHead, PublicDocReader, RemoteFuture,
+        BlobManagementPort, ByteStreamPort, CatalogPort, PublicDocAddress, PublicDocBlob,
+        PublicDocBundle, PublicDocHead, PublicDocReader, RemoteFuture,
     },
 };
 use affine_compat_v027::{CompatV027PublicReader, api_client::ApiClientKind};
 use affine_desktop::{
     DesktopShellView,
     cloud::{
-        DesktopAuthCallback, DesktopCloud, DesktopCollabPorts, DesktopCredentialCipher,
-        DesktopFileCredentialVault, DesktopReleaseChannel, StreamPorts,
+        CatalogPorts, DesktopAuthCallback, DesktopCloud, DesktopCollabPorts,
+        DesktopCredentialCipher, DesktopFileCredentialVault, DesktopReleaseChannel, StreamPorts,
     },
 };
 use anyhow::{Context as _, Result};
@@ -179,6 +180,12 @@ impl NativeCloud {
         Rc::new(move || Box::new(bearer_ports(&http, &shared)) as Box<dyn BlobManagementPort>)
     }
 
+    /// The ports that read cloud workspace root snapshots in parallel to resolve display names.
+    fn catalog_ports(&self) -> CatalogPorts {
+        let (http, shared) = (self.http.clone(), self.shared.clone());
+        Rc::new(move || Box::new(bearer_ports(&http, &shared)) as Box<dyn CatalogPort>)
+    }
+
     /// Give `shell` its cloud accounts, collaboration ports, and replica clock.
     pub fn attach(
         &self,
@@ -216,6 +223,12 @@ impl NativeCloud {
                 )))),
                 local_copy_host: None,
                 blob_management: Some(self.blob_management_ports()),
+                catalog_ports: Some(self.catalog_ports()),
+                workspace_name_store: Some(Box::new(
+                    workspace_names::NativeWorkspaceNameStore::new(
+                        shared.data_dir.join("workspace-names"),
+                    ),
+                )),
                 stream_ports: Some(self.stream_ports()),
                 opaque_events: Some(shared.opaque_events.clone()),
             },

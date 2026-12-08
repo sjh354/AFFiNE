@@ -134,11 +134,19 @@ impl DesktopShellView {
         name: String,
         cx: &mut Context<Self>,
     ) {
+        self.cloud.workspace_error = None;
         let (task_scope, task_id) = (scope.clone(), id.clone());
         self.run_cloud(
-            async move |cloud| Ok(cloud.open_workspace(&task_scope, &task_id).await?),
-            move |this, replica, cx| {
-                this.mount_cloud_workspace(scope, id, name, replica, true, cx);
+            async move |cloud| Ok(cloud.open_workspace(&task_scope, &task_id).await),
+            move |this, outcome, cx| match outcome {
+                Ok(replica) => {
+                    this.cloud.workspace_error = None;
+                    this.mount_cloud_workspace(scope, id, name, replica, true, cx);
+                }
+                Err(error) => {
+                    this.cloud.workspace_error =
+                        Some(format!("Could not open cloud workspace: {error}"));
+                }
             },
             cx,
         );
@@ -179,7 +187,7 @@ impl DesktopShellView {
         self.save_local_workspaces();
         #[cfg(not(target_family = "wasm"))]
         if let Err(error) = self.disconnect_workspace() {
-            self.cloud.error = Some(error.to_string());
+            self.cloud.workspace_error = Some(error.to_string());
             return;
         }
         let binding = self.cloud.binding.take();
@@ -189,6 +197,7 @@ impl DesktopShellView {
             store.workspace_buckets.insert(index, replica.bucket);
             self.state.switch_workspace(index);
         }
+        self.state.store.sync_active_workspace_name_from_root();
         if let Some(former) = former.filter(|former| *former != index) {
             self.state.store.workspace_buckets.remove(&former);
         }
@@ -214,6 +223,7 @@ impl DesktopShellView {
             #[cfg(target_arch = "wasm32")]
             web_doc_revisions: Default::default(),
         });
+        self.sync_active_cloud_workspace_name();
         self.state.sidebar.dismiss_popups();
         self.sync_history_recovery_context();
     }

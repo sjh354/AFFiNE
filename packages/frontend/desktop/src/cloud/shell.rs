@@ -105,6 +105,7 @@ impl DesktopShellView {
                     this.begin_reopened_sign_in(&mut cloud);
                 }
                 this.cloud_runtime = Some(cloud);
+                this.apply_cached_workspace_names();
                 (this.cloud.busy, this.cloud.background_read) = (false, false);
                 if current_dialog
                     && let Some(CloudDialog::SignIn { step, methods, .. }) = &mut this.cloud.dialog
@@ -128,6 +129,7 @@ impl DesktopShellView {
                 this.finish_web_sign_out();
                 this.evacuate_cloud_workspace(cx);
                 this.prune_cloud_workspaces();
+                this.prune_cloud_workspace_names();
                 if let Some((scope, workspace, error)) = this.cloud.pending_errors.pop_front() {
                     this.cloud_remote_error(scope, workspace, error, cx);
                 }
@@ -415,6 +417,8 @@ impl DesktopShellView {
                     }
                     SignOutProgress::SignedOut { .. } => {
                         this.cloud.dialog = None;
+                        this.cloud.workspace_error = None;
+                        this.clear_cloud_workspace_names_for_scope(&scope);
                         this.collab.history_recovery.clear();
                         this.stop_enable_cloud(&scope, AccountAccess::SignedOut);
                     }
@@ -467,11 +471,18 @@ impl DesktopShellView {
                 self.cloud
                     .workspace_access
                     .insert((scope.clone(), id.clone()), access);
+                if error == RemoteError::AccountDeleted {
+                    self.clear_cloud_workspace_names_for_scope(&scope);
+                }
             } else {
                 self.cloud.access.insert(scope.clone(), access);
+                if error == RemoteError::AccountDeleted || access == AccountAccess::Sealed {
+                    self.clear_cloud_workspace_names_for_scope(&scope);
+                }
             }
             self.evacuate_cloud_workspace(cx);
             self.prune_cloud_workspaces();
+            self.prune_cloud_workspace_names();
             cx.notify();
         }
         if self.cloud.busy {
@@ -534,6 +545,7 @@ impl DesktopShellView {
             return;
         }
         let previous = self.state.store.active_workspace_idx;
+        self.cloud.workspace_error = None;
         self.state.switch_workspace(index);
         if self.cloud.binding.take().is_some() {
             self.state.store.workspace_buckets.remove(&previous);
@@ -639,6 +651,7 @@ impl DesktopShellView {
                 .append_local_workspace("Local Workspace".into())
         });
         let previous = self.state.store.active_workspace_idx;
+        self.cloud.workspace_error = None;
         self.state.switch_workspace(index);
         self.state.store.workspace_buckets.remove(&previous);
         self.state.navigate_active_pane(DesktopRoute::AllDocs);

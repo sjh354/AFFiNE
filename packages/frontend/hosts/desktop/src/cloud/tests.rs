@@ -199,6 +199,26 @@ fn ports_bind_the_token_of_each_account_and_report_collaboration_session_errors(
 }
 
 #[test]
+fn bearer_ports_forward_workspace_root_snapshot_with_account_token() {
+    let tape = Tape::new([(200, json!(null))]);
+    let tokens = AccountTokens::default();
+    let notices = SessionNotices::default();
+    tokens
+        .lock()
+        .expect("tokens")
+        .insert(scope("alice"), "alice-token".to_owned());
+    let mut ports = ports(&tape, &tokens, &notices);
+    let snapshot = block_on(ports.workspace_root_snapshot(&scope("alice"), "ws-1"))
+        .expect("root snapshot request");
+    assert!(snapshot.is_some());
+    let sent = tape.sent.lock().expect("tape");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].method, "GET");
+    assert!(sent[0].url.ends_with("/docs/ws-1"));
+    assert_eq!(sent[0].header("authorization"), Some("Bearer alice-token"));
+}
+
+#[test]
 fn comments_and_notifications_ports_bind_bearer_and_record_session_notices() {
     let comments_ok = json!({
         "data": {

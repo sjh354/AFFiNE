@@ -458,7 +458,7 @@ fn open_root_y_doc(root: &WorkspaceRootDoc, client_id: u64) -> Option<DocSession
     Some(doc)
 }
 
-pub(super) fn read_root_workspace_name(root: &WorkspaceRootDoc) -> Option<String> {
+pub(crate) fn read_root_workspace_name(root: &WorkspaceRootDoc) -> Option<String> {
     let doc = open_root_y_doc(root, 1)?;
     let meta = TypeTarget::Path(TypePath::root("meta"));
     match doc.get_map_value(&meta, "name").ok().flatten() {

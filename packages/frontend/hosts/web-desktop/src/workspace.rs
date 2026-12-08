@@ -16,7 +16,8 @@ use affine_desktop::{
     StoredDocs,
     cloud::{
         AccountScope, CanonicalOrigin, DesktopCloudHost, DesktopCloudWorkspace,
-        DesktopLocalCopyHost, DesktopMigration, IdConverter, SpaceKind, cloud_shell_workspace_id,
+        DesktopLocalCopyHost, DesktopMigration, IdConverter, SpaceKind, WorkspaceNameStore,
+        cloud_shell_workspace_id,
         web::{
             WebSignOutCopy, web_acknowledged_deletes, web_acknowledged_docs, web_cloud_workspace,
             web_sign_out_copy,
@@ -33,7 +34,7 @@ use crate::{
     copy_subscriptions::CopySubscriptions,
     peer::{PeerControl, WebPeer},
     ports::SessionNotices,
-    socket::{BrowserCloud, Socket, WorkspaceIo, browser_error},
+    socket::{BrowserCloud, Socket, WorkspaceIo, browser_error, into_workspace_io},
 };
 
 type Key = (AccountScope, String);
@@ -181,6 +182,66 @@ fn decode_frames(io: &WorkspaceIo) -> ClientResult<StoredDocs> {
         .collect()
 }
 
+pub(crate) struct WebWorkspaceNameStore {
+    pub browser: BrowserCloud,
+    pub origin: String,
+}
+
+impl WorkspaceNameStore for WebWorkspaceNameStore {
+    fn load_scope(&self, scope: &AccountScope) -> BTreeMap<String, String> {
+        let mut names = BTreeMap::new();
+        if scope.origin.as_str() != self.origin {
+            return names;
+        }
+        let Ok(value) = self.browser.load_workspace_names(&scope.user_id) else {
+            return names;
+        };
+        let Ok(entries) = value.dyn_into::<Array>() else {
+            return names;
+        };
+        for entry in entries.iter() {
+            let Ok(pair) = entry.dyn_into::<Array>() else {
+                continue;
+            };
+            if pair.length() != 2 {
+                continue;
+            }
+            if let (Some(id), Some(name)) = (pair.get(0).as_string(), pair.get(1).as_string()) {
+                let trimmed = name.trim();
+                if !id.is_empty() && !trimmed.is_empty() {
+                    names.insert(id, trimmed.to_owned());
+                }
+            }
+        }
+        names
+    }
+
+    fn save_name(&mut self, scope: &AccountScope, workspace_id: &str, name: &str) {
+        if scope.origin.as_str() != self.origin {
+            return;
+        }
+        let _ = self
+            .browser
+            .save_workspace_name(&scope.user_id, workspace_id, name);
+    }
+
+    fn remove_name(&mut self, scope: &AccountScope, workspace_id: &str) {
+        if scope.origin.as_str() != self.origin {
+            return;
+        }
+        let _ = self
+            .browser
+            .remove_workspace_name(&scope.user_id, workspace_id);
+    }
+
+    fn clear_scope(&mut self, scope: &AccountScope) {
+        if scope.origin.as_str() != self.origin {
+            return;
+        }
+        let _ = self.browser.clear_workspace_names(&scope.user_id);
+    }
+}
+
 pub(crate) struct WebHost {
     pub browser: BrowserCloud,
     pub origin: String,
@@ -314,7 +375,7 @@ impl DesktopCloudHost for WebHost {
                     bucket: affine_desktop::cloud::web::web_cloud_bucket(&session)?,
                 });
             }
-            let io: WorkspaceIo = JsFuture::from(
+            let io_value = JsFuture::from(
                 self.browser
                     .open_workspace(
                         scope.origin.as_str(),
@@ -325,9 +386,8 @@ impl DesktopCloudHost for WebHost {
                     .map_err(browser_error)?,
             )
             .await
-            .map_err(browser_error)?
-            .dyn_into()
             .map_err(browser_error)?;
+            let io: WorkspaceIo = into_workspace_io(io_value)?;
             let now = js_sys::Date::now() as i64;
             let open = (|| {
                 let unpushed: BTreeMap<_, _> = io

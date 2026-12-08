@@ -3107,3 +3107,70 @@ void test('createDesktopCloud wires replica flush and committedWrites into searc
   assert.equal(flushSettled, true);
   heldCommits.shift()();
 });
+
+void test('createDesktopCloud caches workspace names per account and returns a valid replica handle', async () => {
+  const origin = 'https://app.example.test';
+  const storageMap = new Map();
+  const localStorage = {
+    getItem: key => (storageMap.has(key) ? storageMap.get(key) : null),
+    setItem: (key, value) => storageMap.set(key, String(value)),
+    removeItem: key => storageMap.delete(key),
+  };
+  let channelConstructed = 0;
+  const BaseBus = createBroadcastBus();
+  class TrackingChannel extends BaseBus {
+    constructor(name) {
+      super(name);
+      channelConstructed += 1;
+    }
+  }
+  const memory = createMemoryIdbFactory();
+  const cloud = createDesktopCloud(
+    {
+      indexedDB: memory,
+      BroadcastChannel: TrackingChannel,
+      localStorage,
+      crypto: globalThis.crypto,
+      WebSocket: class {},
+      setTimeout,
+    },
+    origin,
+    undefined,
+    async () => {}
+  );
+
+  assert.deepEqual(cloud.loadWorkspaceNames('u-1'), []);
+  cloud.saveWorkspaceName('u-1', 'ws-1', '  AFFiNE Engineering  ');
+  cloud.saveWorkspaceName('u-1', 'ws-2', 'Product Docs');
+  cloud.saveWorkspaceName('u-1', '__proto__', 'Polluted');
+  cloud.saveWorkspaceName('u-1', 'constructor', 'Polluted');
+  cloud.saveWorkspaceName('u-1', 'prototype', 'Polluted');
+  cloud.saveWorkspaceName('u-2', 'ws-1', 'Other Account');
+  assert.deepEqual(cloud.loadWorkspaceNames('u-1'), [
+    ['ws-1', 'AFFiNE Engineering'],
+    ['ws-2', 'Product Docs'],
+  ]);
+  assert.deepEqual(cloud.loadWorkspaceNames('u-2'), [
+    ['ws-1', 'Other Account'],
+  ]);
+  cloud.removeWorkspaceName('u-1', 'ws-1');
+  assert.deepEqual(cloud.loadWorkspaceNames('u-1'), [['ws-2', 'Product Docs']]);
+  cloud.clearWorkspaceNames('u-1');
+  assert.deepEqual(cloud.loadWorkspaceNames('u-1'), []);
+  assert.deepEqual(cloud.loadWorkspaceNames('u-2'), [
+    ['ws-1', 'Other Account'],
+  ]);
+
+  const replica = await cloud.openWorkspace(
+    origin,
+    'u-1',
+    'ws-live',
+    'cloud-live'
+  );
+  assert.equal(typeof replica.connect, 'function');
+  assert.equal(typeof replica.frames, 'function');
+  assert.equal(typeof replica.persist, 'function');
+  assert.equal(typeof replica.close, 'function');
+  assert.ok(channelConstructed >= 1);
+  replica.close();
+});

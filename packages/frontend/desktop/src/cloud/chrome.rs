@@ -39,6 +39,42 @@ pub(crate) fn recovery_banner(
                 .into_any_element(),
         );
     }
+    if let Some(message) = shell.cloud.workspace_error.as_deref() {
+        return Some(
+            div()
+                .id("desktop.shell.workspace_open_failed")
+                .snapshot(
+                    "desktop.shell.workspace_open_failed",
+                    Some("desktop.workbench"),
+                )
+                .snapshot_text(message)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .h(px(40.0))
+                .flex_shrink(0.0)
+                .px(px(12.0))
+                .bg(warning_color(shell, palette))
+                .border_b_1()
+                .border_color(palette.border)
+                .child(note(message, palette))
+                .child(
+                    action_button(
+                        "desktop.shell.workspace_open_failed_dismiss",
+                        "Dismiss",
+                        palette,
+                        false,
+                        false,
+                    )
+                    .on_click(cx.listener(|shell, _, _, cx| {
+                        shell.cloud.workspace_error = None;
+                        cx.notify();
+                    })),
+                )
+                .into_any_element(),
+        );
+    }
     let scope = shell.cloud.binding.as_ref()?.scope.clone();
     let access = shell
         .cloud

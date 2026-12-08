@@ -67,6 +67,7 @@ impl DesktopShellView {
             return;
         }
         self.cloud.retry_web_catalog = false;
+        self.cloud.workspace_names.reset_fetches();
         let now = self.cloud_now_ms();
         self.run_cloud(
             async move |cloud| {
@@ -160,6 +161,7 @@ impl DesktopShellView {
         };
         let store = &mut self.state.store;
         let mut changed = false;
+        let mut root_updated = false;
         if root_mark.as_ref() != Some(&revision)
             && let Ok(mut bucket) = web_cloud_bucket(&session)
         {
@@ -176,9 +178,12 @@ impl DesktopShellView {
             store.directory = bucket.directory;
             store.docs = bucket.docs;
             store.folder_rows = bucket.folder_rows;
+            store.load_navigation();
+            store.sync_active_workspace_name_from_root();
             store.touch_meta();
             *root_mark = Some(revision);
             changed = true;
+            root_updated = true;
         }
         for id in visible {
             let Some(revision) = session.doc_revision(id) else {
@@ -190,6 +195,10 @@ impl DesktopShellView {
                 doc_marks.insert(id.clone(), revision);
                 changed = true;
             }
+        }
+        drop(session);
+        if root_updated {
+            changed |= self.sync_active_cloud_workspace_name();
         }
         changed
     }

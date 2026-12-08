@@ -54,8 +54,8 @@ mod mount {
     use affine_client::{
         host::PlatformKind,
         remote::{
-            BlobManagementPort, ByteStreamPort, OpaqueEventHub, PublicDocAddress, PublicDocBlob,
-            PublicDocBundle, PublicDocHead, PublicDocReader, RemoteFuture,
+            BlobManagementPort, ByteStreamPort, CatalogPort, OpaqueEventHub, PublicDocAddress,
+            PublicDocBlob, PublicDocBundle, PublicDocHead, PublicDocReader, RemoteFuture,
         },
     };
     use affine_compat_v027::{
@@ -77,7 +77,7 @@ mod mount {
         public_address,
         socket::BrowserCloud,
         vault::CookieVault,
-        workspace::{Replicas, WebHost},
+        workspace::{Replicas, WebHost, WebWorkspaceNameStore},
     };
 
     struct WebPublicReader(CompatV027PublicReader<WebHttpTransport>);
@@ -250,6 +250,16 @@ mod mount {
                             let (http, origin, notices) = blob_ports.clone();
                             Box::new(CookiePorts::new(http, origin, notices))
                                 as Box<dyn BlobManagementPort>
+                        }));
+                        let catalog_ports = (http.clone(), origin.clone(), notices.clone());
+                        ports.catalog_ports = Some(Rc::new(move || {
+                            let (http, origin, notices) = catalog_ports.clone();
+                            Box::new(CookiePorts::new(http, origin, notices))
+                                as Box<dyn CatalogPort>
+                        }));
+                        ports.workspace_name_store = Some(Box::new(WebWorkspaceNameStore {
+                            browser: browser.clone(),
+                            origin: origin.to_string(),
                         }));
                         let stream = (http.clone(), origin.clone(), notices.clone());
                         ports.stream_ports = Some(Rc::new(move || {

@@ -6,8 +6,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    api_client::GraphqlRequest,
-    http::{CompatV027Adapter, RawHttpTransport, multipart, protocol, query},
+    api_client::{ApiHttpMethod, ApiHttpRequest, GraphqlRequest},
+    blob_api::encode_uri_component,
+    http::{
+        CompatV027Adapter, RawHttpTransport, check_status, multipart, protocol, query,
+        valid_path_segment,
+    },
 };
 
 const WORKSPACES: &str =
@@ -41,7 +45,7 @@ struct Permissions {
 
 impl Workspace {
     fn into_remote(self, name: Option<&str>) -> RemoteWorkspace {
-        // Workspace names are stored in the root document.
+        // Workspace names are stored in the root document (`meta.name`).
         let name = name.map_or_else(|| self.id.clone(), str::to_owned);
         RemoteWorkspace {
             id: self.id,
@@ -84,6 +88,38 @@ impl<T: RawHttpTransport> CatalogPort for CompatV027Adapter<T> {
                 .into_iter()
                 .map(|ws| ws.into_remote(None))
                 .collect())
+        })
+    }
+
+    fn workspace_root_snapshot<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        workspace_id: &'a str,
+    ) -> RemoteFuture<'a, Option<Vec<u8>>> {
+        Box::pin(async move {
+            if !valid_path_segment(workspace_id) {
+                return Err(protocol("Invalid workspace identifier"));
+            }
+            let ctx = self.scoped_context(scope)?;
+            let encoded = encode_uri_component(workspace_id);
+            let mut headers = ctx.base_headers(false);
+            headers.push(("accept".into(), "application/octet-stream".into()));
+            headers.push(("cache-control".into(), "no-store".into()));
+            let request = ApiHttpRequest {
+                method: ApiHttpMethod::Get,
+                path: format!("/api/workspaces/{encoded}/docs/{encoded}"),
+                headers,
+                body: None,
+            };
+            let response = self.send(&scope.origin, request).await?;
+            match response.status {
+                200 => Ok((!response.body.is_empty()).then_some(response.body)),
+                204 | 404 => Ok(None),
+                _ => {
+                    check_status(&response, self.now_ms)?;
+                    Ok(None)
+                }
+            }
         })
     }
 

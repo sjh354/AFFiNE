@@ -29,6 +29,17 @@ pub trait CatalogPort {
         scope: &'a AccountScope,
     ) -> RemoteFuture<'a, Vec<RemoteWorkspace>>;
 
+    /// Fetch the raw Yjs V1 root-document snapshot of `workspace_id` so the client can read its
+    /// workspace display name without opening a full sync replica. Returns `Ok(None)` when the
+    /// server has no root snapshot yet or the host does not support static snapshot reads.
+    fn workspace_root_snapshot<'a>(
+        &'a mut self,
+        _scope: &'a AccountScope,
+        _workspace_id: &'a str,
+    ) -> RemoteFuture<'a, Option<Vec<u8>>> {
+        Box::pin(async { Ok(None) })
+    }
+
     fn create_workspace<'a>(
         &'a mut self,
         scope: &'a AccountScope,

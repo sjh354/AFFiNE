@@ -42,6 +42,7 @@ pub(crate) use load::{LoadedWorkspace, load_workspace};
 pub use properties::TemplateDocSettings;
 pub(crate) use properties::{CustomPropertyRowsCache, CustomRows};
 pub(crate) use skeleton::{build_basic_doc_session, populate_note_and_surface_ids};
+pub(crate) use template::read_root_workspace_name;
 pub use views::DerivedWork;
 pub(crate) use views::{
     DerivedCache, DocViews, FolderChild, QUICK_SEARCH_DOC_LIMIT, SidebarFolderTree,

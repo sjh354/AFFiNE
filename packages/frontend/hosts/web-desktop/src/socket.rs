@@ -1,6 +1,6 @@
 use affine_client::{ClientError, ClientResult, HostBridge, HostKind, WorkspaceSession, WsHandle};
-use js_sys::{Array, Uint8Array};
-use wasm_bindgen::prelude::*;
+use js_sys::{Array, Reflect, Uint8Array};
+use wasm_bindgen::{JsCast as _, prelude::*};
 
 #[wasm_bindgen]
 extern "C" {
@@ -42,6 +42,30 @@ extern "C" {
         accepts: &js_sys::Function,
         callback: &js_sys::Function,
     ) -> Result<(), JsValue>;
+
+    #[wasm_bindgen(method, catch, js_name = loadWorkspaceNames)]
+    pub(crate) fn load_workspace_names(
+        this: &BrowserCloud,
+        account: &str,
+    ) -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(method, catch, js_name = saveWorkspaceName)]
+    pub(crate) fn save_workspace_name(
+        this: &BrowserCloud,
+        account: &str,
+        id: &str,
+        name: &str,
+    ) -> Result<(), JsValue>;
+
+    #[wasm_bindgen(method, catch, js_name = removeWorkspaceName)]
+    pub(crate) fn remove_workspace_name(
+        this: &BrowserCloud,
+        account: &str,
+        id: &str,
+    ) -> Result<(), JsValue>;
+
+    #[wasm_bindgen(method, catch, js_name = clearWorkspaceNames)]
+    pub(crate) fn clear_workspace_names(this: &BrowserCloud, account: &str) -> Result<(), JsValue>;
 
     #[derive(Clone)]
     pub(crate) type WorkspaceIo;
@@ -93,8 +117,56 @@ pub(crate) struct Socket {
     handle: WsHandle,
 }
 
-pub(crate) fn browser_error(_: JsValue) -> ClientError {
-    ClientError::Host("Browser cloud I/O failed".into())
+pub(crate) fn browser_error(error: JsValue) -> ClientError {
+    let message = error
+        .as_string()
+        .or_else(|| {
+            error
+                .is_object()
+                .then(|| Reflect::get(&error, &"message".into()).ok())
+                .flatten()
+                .and_then(|value| value.as_string())
+        })
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| "Browser cloud I/O failed".into());
+    ClientError::Host(message)
+}
+
+/// Convert a plain JS object returned by `BrowserCloud.openWorkspace` into `WorkspaceIo`
+/// without emitting a JS `instanceof WorkspaceIo` check (which always fails because
+/// `WorkspaceIo` is not a global JS constructor).
+pub(crate) fn into_workspace_io(value: JsValue) -> ClientResult<WorkspaceIo> {
+    if !value.is_object() || value.is_null() {
+        return Err(ClientError::Host(
+            "Invalid browser workspace I/O handle".into(),
+        ));
+    }
+    for method in [
+        "connect",
+        "disconnect",
+        "close",
+        "discard",
+        "events",
+        "sendText",
+        "sendBinary",
+        "canWrite",
+        "frames",
+        "unpushedDocs",
+        "pendingDeletes",
+        "storageFailed",
+        "hasPendingStorage",
+        "persist",
+        "readBlobs",
+    ] {
+        let member = Reflect::get(&value, &method.into()).map_err(browser_error)?;
+        if !member.is_function() {
+            return Err(ClientError::Host(
+                "Incomplete browser workspace I/O handle".into(),
+            ));
+        }
+    }
+    Ok(value.unchecked_into())
 }
 
 impl Socket {

@@ -1103,3 +1103,89 @@ async fn notifications_decode_all_variants_and_target_fields() {
         assert_eq!(&item.target, expected_target);
     }
 }
+
+#[tokio::test]
+async fn notifications_decode_empty_page_and_missing_body_fields() {
+    let scope = scope("alice");
+    let mut adapter = web(
+        &scope,
+        [
+            data(json!({
+                "currentUser": {
+                    "notifications": {
+                        "totalCount": 0,
+                        "edges": [],
+                        "pageInfo": {
+                            "startCursor": null,
+                            "endCursor": null,
+                            "hasNextPage": false,
+                            "hasPreviousPage": false
+                        }
+                    }
+                }
+            })),
+            data(json!({
+                "currentUser": {
+                    "notifications": {
+                        "totalCount": 2,
+                        "edges": [
+                            {
+                                "cursor": "c-1",
+                                "node": {
+                                    "id": "n-null-body",
+                                    "type": "Mention",
+                                    "level": "Default",
+                                    "read": false,
+                                    "createdAt": TIME,
+                                    "updatedAt": TIME,
+                                    "body": null
+                                }
+                            },
+                            {
+                                "cursor": "c-2",
+                                "node": {
+                                    "id": "n-case-mode",
+                                    "type": "Comment",
+                                    "level": "High",
+                                    "read": true,
+                                    "createdAt": TIME,
+                                    "updatedAt": TIME,
+                                    "body": {
+                                        "workspaceId": "ws-1",
+                                        "doc": { "id": "d-1", "title": "Spec", "mode": "Page" }
+                                    }
+                                }
+                            }
+                        ],
+                        "pageInfo": {
+                            "startCursor": "c-1",
+                            "endCursor": "c-2",
+                            "hasNextPage": false,
+                            "hasPreviousPage": false
+                        }
+                    }
+                }
+            })),
+        ],
+    );
+
+    let empty = adapter
+        .list_notifications(&scope, &PageQuery::new(None, 20))
+        .await
+        .unwrap();
+    assert!(empty.items.is_empty());
+    assert_eq!(empty.total_count, 0);
+    assert!(!empty.has_next_page);
+
+    let populated = adapter
+        .list_notifications(&scope, &PageQuery::new(None, 20))
+        .await
+        .unwrap();
+    assert_eq!(populated.items.len(), 2);
+    assert_eq!(populated.items[0].id, "n-null-body");
+    assert_eq!(populated.items[0].target, NotificationTarget::default());
+    assert_eq!(
+        populated.items[1].target.doc_mode,
+        Some(NotificationDocMode::Page)
+    );
+}

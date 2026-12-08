@@ -32,6 +32,7 @@ pub(crate) mod view;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 pub mod web_replica;
+mod workspace_names;
 mod workspace_settings_ops;
 
 pub use account_ops::AccountSecurityState;
@@ -39,7 +40,7 @@ pub(crate) use account_ops::DeferredAccountAction;
 pub(crate) use billing_ops::{BillingEntry, BillingKey, BillingTarget, next_billing_view};
 pub use billing_ops::{BillingState, INVOICE_PAGE_SIZE};
 pub use collab::{
-    DesktopCollabPorts, DesktopCollabState, DesktopCopyBlobs, DesktopLocalCopyHost,
+    CatalogPorts, DesktopCollabPorts, DesktopCollabState, DesktopCopyBlobs, DesktopLocalCopyHost,
     HistoryModalState, HistoryTab, InviteModalState, InviteOutcomeKind, LeaveWorkspaceChoice,
     MembersPanelState, SharePublishState, StreamPorts,
 };
@@ -59,6 +60,7 @@ pub use settings_ops::{
 pub use sign_in_style::ExternalUrlObserver;
 #[cfg(not(target_family = "wasm"))]
 pub use vault::{DesktopCredentialCipher, DesktopFileCredentialVault, DesktopInstanceLock};
+pub use workspace_names::WorkspaceNameStore;
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -117,6 +119,8 @@ pub struct DesktopCloudAccount {
 pub struct DesktopCloudState {
     pub(crate) notifications: notifications::Inbox,
     pub(crate) comments: comments::Comments,
+    pub(crate) workspace_names: workspace_names::WorkspaceNameCache,
+    pub(crate) workspace_error: Option<String>,
     pub(super) retry_web_catalog: bool,
     #[cfg(target_arch = "wasm32")]
     pub(super) web_storage_failed: bool,
@@ -239,19 +243,31 @@ impl DesktopCloudState {
     ) -> (usize, String) {
         // A shell key also scopes parked tabs and editor caches.
         let shell_id = cloud_shell_workspace_id(scope, id);
-        let index = store
+        let resolved_name = self
+            .workspace_names
+            .get(scope, id)
+            .map(str::to_owned)
+            .unwrap_or_else(|| workspace_names::normalize_workspace_name(&name, id));
+        let index = if let Some(index) = store
             .workspaces
             .iter()
             .position(|entry| entry.id == shell_id)
-            .unwrap_or_else(|| {
-                let index = store.workspaces.len();
-                store.workspaces.push(DesktopWorkspace {
-                    id: shell_id.clone(),
-                    name,
-                    kind: WorkspaceKind::Cloud,
-                });
-                index
+        {
+            if workspace_names::is_placeholder_workspace_name(&store.workspaces[index].name, id)
+                && !workspace_names::is_placeholder_workspace_name(&resolved_name, id)
+            {
+                store.workspaces[index].name = resolved_name;
+            }
+            index
+        } else {
+            let index = store.workspaces.len();
+            store.workspaces.push(DesktopWorkspace {
+                id: shell_id.clone(),
+                name: resolved_name,
+                kind: WorkspaceKind::Cloud,
             });
+            index
+        };
         self.mounted_keys
             .insert((scope.clone(), id.to_owned()), shell_id.clone());
         (index, shell_id)
@@ -340,6 +356,7 @@ impl crate::DesktopShellView {
     pub(crate) fn sync_discussion_views(&mut self, cx: &mut ui::Context<Self>) {
         self.sync_history_recovery_context();
         self.sync_notification_inbox(cx);
+        self.sync_cloud_workspace_names(cx);
         self.sync_comments_context(cx);
     }
 }

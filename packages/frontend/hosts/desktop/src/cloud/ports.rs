@@ -147,6 +147,7 @@ forward! {
 forward! {
     CatalogPort;
     list_workspaces(scope: &'a AccountScope) -> Vec<RemoteWorkspace>;
+    workspace_root_snapshot(scope: &'a AccountScope, workspace_id: &'a str) -> Option<Vec<u8>>;
     create_workspace(scope: &'a AccountScope, name: &'a str, init_update_v1: Option<Vec<u8>>) -> RemoteWorkspace;
     delete_workspace(scope: &'a AccountScope, workspace_id: &'a str) -> ();
     account_profile(scope: &'a AccountScope) -> AccountProfile;

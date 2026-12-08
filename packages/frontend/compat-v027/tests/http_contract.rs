@@ -786,3 +786,87 @@ async fn start_oauth_with_empty_redirect_uri_sends_null_or_omits_redirect_uri() 
         }
     }
 }
+
+#[tokio::test]
+async fn workspace_root_snapshot_uses_rest_doc_endpoint_and_handles_missing_and_auth() {
+    let scope = scope();
+    let payload = vec![1_u8, 2, 3, 4];
+    let mut adapter = web([
+        Ok(RawHttpResponse {
+            status: 200,
+            headers: vec![("content-type".into(), "application/octet-stream".into())],
+            body: payload.clone(),
+        }),
+        Ok(RawHttpResponse {
+            status: 200,
+            headers: vec![],
+            body: vec![],
+        }),
+        Ok(RawHttpResponse {
+            status: 404,
+            headers: vec![],
+            body: vec![],
+        }),
+        Ok(RawHttpResponse {
+            status: 401,
+            headers: vec![],
+            body: vec![],
+        }),
+    ]);
+    adapter.bind_cookie(Some(scope.clone()));
+
+    let bytes = adapter
+        .workspace_root_snapshot(&scope, "ws/with space")
+        .await
+        .unwrap();
+    assert_eq!(bytes, Some(payload));
+    assert_eq!(
+        adapter
+            .workspace_root_snapshot(&scope, "ws-empty")
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        adapter
+            .workspace_root_snapshot(&scope, "ws-missing")
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        adapter.workspace_root_snapshot(&scope, "ws-auth").await,
+        Err(RemoteError::SessionExpired)
+    );
+    assert!(matches!(
+        adapter.workspace_root_snapshot(&scope, "..").await,
+        Err(RemoteError::Protocol(_))
+    ));
+    assert!(matches!(
+        adapter.workspace_root_snapshot(&scope, "").await,
+        Err(RemoteError::Protocol(_))
+    ));
+
+    let requests = adapter.into_transport().requests;
+    assert_eq!(requests.len(), 4);
+    assert_eq!(requests[0].method, ApiHttpMethod::Get);
+    assert!(
+        requests[0]
+            .url
+            .ends_with("/api/workspaces/ws%2Fwith%20space/docs/ws%2Fwith%20space"),
+        "unexpected URL: {}",
+        requests[0].url
+    );
+    assert!(
+        requests[0]
+            .headers
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("accept") && v == "application/octet-stream")
+    );
+    assert!(
+        requests[0]
+            .headers
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("cache-control") && v == "no-store")
+    );
+}

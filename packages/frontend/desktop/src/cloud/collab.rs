@@ -6,14 +6,16 @@ use affine_client::{
     enable_cloud::SourceFuture,
     history::{HistoryDiff, HistoryPreviewSession, HistoryRevertSession},
     remote::{
-        BlobManagementPort, ByteStreamPort, CommentsPort, DocHistoryEntry, DocHistoryPort,
-        DocHistorySnapshot, DocPublicationPort, DocShareState, InviteLinkInfo, InviteLinkTtl,
-        InviteOutcome, InvitePreview, InviteToken, MemberInviteStatus, NotificationsPort,
-        OpaqueEventHub, PublicDocReader, RemoteWorkspace, WorkspaceCapabilities, WorkspaceMember,
-        WorkspaceMembersPort,
+        BlobManagementPort, ByteStreamPort, CatalogPort, CommentsPort, DocHistoryEntry,
+        DocHistoryPort, DocHistorySnapshot, DocPublicationPort, DocShareState, InviteLinkInfo,
+        InviteLinkTtl, InviteOutcome, InvitePreview, InviteToken, MemberInviteStatus,
+        NotificationsPort, OpaqueEventHub, PublicDocReader, RemoteWorkspace, WorkspaceCapabilities,
+        WorkspaceMember, WorkspaceMembersPort,
     },
 };
 use affine_store::{AccountScope, CanonicalOrigin};
+
+use super::workspace_names::WorkspaceNameStore;
 
 pub const MEMBERS_PAGE_SIZE: u32 = 20;
 pub const HISTORY_PAGE_SIZE: u32 = 20;
@@ -27,6 +29,9 @@ pub type StreamPorts = Rc<dyn Fn() -> Box<dyn ByteStreamPort>>;
 /// Makes a new blob management port for each request of the storage settings, so that a
 /// request that a closed window drops takes no port from another one.
 pub type BlobManagementPorts = Rc<dyn Fn() -> Box<dyn BlobManagementPort>>;
+
+/// Makes a new catalog port for concurrent background workspace metadata hydration.
+pub type CatalogPorts = Rc<dyn Fn() -> Box<dyn CatalogPort>>;
 
 /// Host hook for persisting a local copy before leaving a cloud workspace with unsynced edits.
 pub trait DesktopLocalCopyHost {
@@ -64,6 +69,10 @@ pub struct DesktopCollabPorts {
     pub public_reader: Option<Box<dyn PublicDocReader>>,
     pub local_copy_host: Option<Box<dyn DesktopLocalCopyHost>>,
     pub blob_management: Option<BlobManagementPorts>,
+    /// Factory for concurrent background workspace root-name hydration.
+    pub catalog_ports: Option<CatalogPorts>,
+    /// Optional persistent cache for resolved cloud workspace names.
+    pub workspace_name_store: Option<Box<dyn WorkspaceNameStore>>,
     /// The streamed responses that an app root reads through `WindowContributions`.
     pub stream_ports: Option<StreamPorts>,
     /// The custom events of the workspace connections, which an app root reads through
@@ -82,6 +91,8 @@ pub(crate) struct DesktopCollabRuntime {
     pub(crate) history: Option<Box<dyn DocHistoryPort>>,
     pub(crate) local_copy_host: Option<Box<dyn DesktopLocalCopyHost>>,
     pub(crate) blob_management: Option<BlobManagementPorts>,
+    pub(crate) catalog_ports: Option<CatalogPorts>,
+    pub(crate) workspace_name_store: Option<Box<dyn WorkspaceNameStore>>,
     pub(crate) stream_ports: Option<StreamPorts>,
     pub(crate) opaque_events: Option<OpaqueEventHub>,
     pub(crate) catalog_changes: BTreeMap<(AccountScope, String), Option<RemoteWorkspace>>,

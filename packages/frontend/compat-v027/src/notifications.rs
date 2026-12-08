@@ -28,6 +28,7 @@ struct WireNotification {
     read: bool,
     created_at: String,
     updated_at: String,
+    #[serde(default)]
     body: Value,
 }
 
@@ -61,11 +62,19 @@ impl WireNotification {
                 .filter(|value| !value.is_empty())
                 .map(str::to_owned)
         };
-        let doc_mode = match self.body.pointer("/doc/mode").and_then(Value::as_str) {
-            Some("page") => Some(NotificationDocMode::Page),
-            Some("edgeless") => Some(NotificationDocMode::Edgeless),
-            _ => None,
-        };
+        let doc_mode = self
+            .body
+            .pointer("/doc/mode")
+            .and_then(Value::as_str)
+            .and_then(|mode| {
+                if mode.eq_ignore_ascii_case("page") {
+                    Some(NotificationDocMode::Page)
+                } else if mode.eq_ignore_ascii_case("edgeless") {
+                    Some(NotificationDocMode::Edgeless)
+                } else {
+                    None
+                }
+            });
         let target = NotificationTarget {
             workspace_id: text("/workspaceId").or_else(|| text("/workspace/id")),
             workspace_name: text("/workspace/name"),
@@ -94,6 +103,7 @@ impl WireNotification {
 struct WireNotificationPage {
     edges: Vec<WireNotificationEdge>,
     page_info: WirePageInfo,
+    #[serde(default)]
     total_count: u32,
 }
 
