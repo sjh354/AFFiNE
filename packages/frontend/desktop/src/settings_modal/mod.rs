@@ -6,6 +6,8 @@ mod account_delete;
 mod account_page;
 mod account_profile;
 mod account_security;
+mod billing_format;
+mod billing_page;
 mod controls;
 mod editor_page;
 #[cfg(not(target_arch = "wasm32"))]
@@ -13,6 +15,7 @@ mod file_save;
 mod font_size;
 pub(crate) mod i18n;
 mod language;
+mod license_page;
 mod members;
 mod members_rows;
 mod navigation;
@@ -28,6 +31,8 @@ mod workspace_pages;
 mod workspace_profile;
 mod workspace_sharing;
 
+#[cfg(test)]
+mod billing_ui_tests;
 #[cfg(test)]
 mod settings_cloud_ui_tests;
 #[cfg(test)]
@@ -107,17 +112,23 @@ impl RenderOnce for SettingsModal {
                 Page::Appearance
             }
         });
+        let visit = billing_page::BillingVisit::keyed(window, app);
+        let billing = self.billing_pages(visit.read(app).open, app);
         let state = self.shell.read(app).state();
         let is_cloud = state.store.active_workspace().kind == crate::WorkspaceKind::Cloud;
         let account_card = account_page::AccountCard::of(self.shell.read(app));
         let page = match *selection.read(app) {
             Page::Account if !account_card.opens_account() => Page::Appearance,
             Page::Notifications if !account_card.shows_notifications() => Page::Appearance,
+            Page::Billing if !billing.account => Page::Appearance,
             Page::Members if !is_cloud => Page::Preference,
+            Page::WorkspaceBilling if !billing.workspace => Page::Preference,
+            Page::License if !billing.license => Page::Preference,
             other => other,
         };
         let mode = state.theme;
         let workspace_id = state.store.active_workspace().id.clone();
+        billing_page::BillingVisit::show(&visit, page, app);
         let avatar_picker = workspace_profile::avatar_picker(window, app);
         if avatar_picker
             .read(app)
@@ -136,6 +147,7 @@ impl RenderOnce for SettingsModal {
             page,
             &selection,
             account_card,
+            billing,
             (width * 0.25).min(242.0),
             nav_scroll.as_ref(),
             &mut stops,

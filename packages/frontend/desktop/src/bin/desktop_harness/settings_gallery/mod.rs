@@ -9,9 +9,9 @@ use affine_client::{
         AcceptInviteOutcome, AccountMail, AccountPort, AccountProfile, AccountSecurity,
         BlobManagementPort, BlobReceipt, InviteLinkInfo, InviteLinkTtl, InviteOutcome,
         InvitePreview, InviteToken, ManagedBlob, MemberInviteStatus, MemberPage, MemberQuery,
-        MemberUserId, RemoteError, RemoteFuture, UserSettings, UserSettingsPatch, UserSettingsPort,
-        WorkspaceCapabilities, WorkspaceMembersPort, WorkspaceQuota, WorkspaceRole,
-        WorkspaceSettingsPort, WorkspaceSharing, WorkspaceSharingPatch,
+        MemberUserId, RemoteError, RemoteFuture, ServerDeployment, UserSettings, UserSettingsPatch,
+        UserSettingsPort, WorkspaceCapabilities, WorkspaceMembersPort, WorkspaceQuota,
+        WorkspaceRole, WorkspaceSettingsPort, WorkspaceSharing, WorkspaceSharingPatch,
     },
 };
 use affine_desktop::{
@@ -27,6 +27,10 @@ use super::{
     collab_gallery_ports::{GalleryCloud, GalleryMembers, build_snapshot, demo_origin, demo_scope},
     start_session,
 };
+
+mod billing;
+
+use billing::GalleryBilling;
 
 const DEMO_EMAIL: &str = "lin@example.com";
 
@@ -311,6 +315,20 @@ fn click_snap(session: &super::DesktopSession, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Clicks `id` once a frame shows it. The billing pages show after their capability read.
+fn click_shown(session: &super::DesktopSession, id: &str) -> Result<()> {
+    for _ in 0..5 {
+        if session.frame()?.elements.contains_key(id) {
+            return click_snap(session, id);
+        }
+        session
+            .app
+            .update(|cx| session.window_handle.update(cx, |_, _, cx| cx.notify()))?;
+        session.platform.run_until_parked();
+    }
+    bail!("settings gallery: {id} never showed")
+}
+
 fn scroll_settings(session: &super::DesktopSession, delta: f32) -> Result<()> {
     let snap = session.frame()?;
     let Some(pane) = snap.elements.get("desktop.settings.scroll") else {
@@ -390,22 +408,25 @@ fn cloud_session(
     theme: ThemeMode,
     cloud: &GalleryCloud,
     owner: bool,
+    billing: Option<GalleryBilling>,
 ) -> Result<super::DesktopSession> {
     let mut cloud_state = DesktopAppState::seed_showcase(theme, "2026-12-08");
     cloud_state.editor_settings.auto_title_new_doc = true;
     let session = start_session(1280, 800, 1.0, cloud_state)?;
     session.app.update(|cx| {
         session.window_handle.update(cx, |view, _, cx| {
-            view.attach_cloud(
-                DesktopCloud::new(
-                    PlatformKind::Desktop,
-                    demo_origin(),
-                    Box::new(cloud.clone()),
-                    Box::new(cloud.clone()),
-                    Box::new(cloud.clone()),
-                ),
-                cx,
+            let desktop_cloud = DesktopCloud::new(
+                PlatformKind::Desktop,
+                demo_origin(),
+                Box::new(cloud.clone()),
+                Box::new(cloud.clone()),
+                Box::new(cloud.clone()),
             );
+            let desktop_cloud = match billing {
+                Some(billing) => desktop_cloud.with_billing(Box::new(billing)),
+                None => desktop_cloud,
+            };
+            view.attach_cloud(desktop_cloud, cx);
             view.attach_collab_ports(
                 DesktopCollabPorts {
                     members: Some(if owner {
@@ -460,7 +481,7 @@ pub(super) fn run_settings_gallery(out_dir: PathBuf) -> Result<()> {
             live_doc_bytes: live_doc.clone(),
         };
         // 1. A member of a cloud workspace: Account, Notifications, Editor, Shortcuts, Preference.
-        let session = cloud_session(theme, &cloud, false)?;
+        let session = cloud_session(theme, &cloud, false, None)?;
         let shot = |name: &str, violations: &mut Vec<String>| {
             capture(
                 &session,
@@ -507,7 +528,7 @@ pub(super) fn run_settings_gallery(out_dir: PathBuf) -> Result<()> {
         shot("preference-cloud", &mut violations)?;
 
         // 2. The owner of a cloud workspace: storage quota and sharing switches.
-        let owner = cloud_session(theme, &cloud, true)?;
+        let owner = cloud_session(theme, &cloud, true, None)?;
         click_snap(&owner, "desktop.settings.preference")?;
         owner.platform.run_until_parked();
         reveal(&owner, "desktop.settings.preference.storage.details")?;
@@ -527,6 +548,70 @@ pub(super) fn run_settings_gallery(out_dir: PathBuf) -> Result<()> {
             &format!("settings-storage-cloud-{tag}"),
             &mut violations,
         )?;
+
+        // 4. Billing: an account with a plan and a paged history in several currencies, an
+        // account on the Free plan with past invoices, a team workspace, and the license of a
+        // self-hosted workspace with and without an installed license.
+        let paid = GalleryBilling {
+            deployment: ServerDeployment::Cloud,
+            subscribed: true,
+            licensed: true,
+        };
+        let billing = cloud_session(theme, &cloud, true, Some(paid))?;
+        let shot = |name: &str, violations: &mut Vec<String>| {
+            capture(
+                &billing,
+                &out_dir,
+                &format!("settings-{name}-{tag}"),
+                violations,
+            )
+        };
+        click_shown(&billing, "desktop.settings.billing")?;
+        billing.platform.run_until_parked();
+        shot("billing-account", &mut violations)?;
+        reveal(&billing, "desktop.settings.billing.pagination")?;
+        shot("billing-account-history", &mut violations)?;
+        click_shown(&billing, "desktop.settings.billing.next")?;
+        billing.platform.run_until_parked();
+        reveal(&billing, "desktop.settings.billing.pagination")?;
+        shot("billing-account-page-2", &mut violations)?;
+        click_shown(&billing, "desktop.settings.workspace_billing")?;
+        billing.platform.run_until_parked();
+        shot("billing-team-workspace", &mut violations)?;
+
+        for (config, page, name) in [
+            (
+                GalleryBilling {
+                    subscribed: false,
+                    ..paid
+                },
+                "desktop.settings.billing",
+                "billing-account-free",
+            ),
+            (
+                GalleryBilling {
+                    deployment: ServerDeployment::Selfhosted,
+                    ..paid
+                },
+                "desktop.settings.license",
+                "license-active",
+            ),
+            (
+                GalleryBilling {
+                    deployment: ServerDeployment::Selfhosted,
+                    licensed: false,
+                    ..paid
+                },
+                "desktop.settings.license",
+                "license-none",
+            ),
+        ] {
+            let session = cloud_session(theme, &cloud, true, Some(config))?;
+            click_shown(&session, page)?;
+            session.platform.run_until_parked();
+            let name = format!("settings-{name}-{tag}");
+            capture(&session, &out_dir, &name, &mut violations)?;
+        }
 
         // 3. Local Workspace Preference page (Enable AFFiNE Cloud)
         let local = start_session(

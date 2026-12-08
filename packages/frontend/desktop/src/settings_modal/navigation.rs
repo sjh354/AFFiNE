@@ -8,8 +8,9 @@ use ui::{
 use super::{
     MODAL_ID, Page, SettingsModal,
     account_page::AccountCard,
+    billing_page::BillingPages,
     controls::{FocusStops, ScrollRegion, button, focus_stop, scroll_area},
-    i18n::strings_for,
+    i18n::{billing_strings, strings_for},
     workspace_profile::{WorkspaceAvatar, workspace_avatar},
 };
 use crate::{DesktopFlexExt, DesktopPalette, WorkspaceKind};
@@ -75,6 +76,7 @@ impl SettingsModal {
         page: Page,
         selection: &Entity<Page>,
         account: AccountCard,
+        billing: BillingPages,
         width: f32,
         scroll: Option<&ScrollRegion>,
         stops: &mut FocusStops,
@@ -83,6 +85,7 @@ impl SettingsModal {
     ) -> Div {
         let state = self.shell.read(app).state();
         let t = strings_for(&state.display_language);
+        let b = billing_strings(&state.display_language);
         let workspace = state.store.active_workspace().clone();
         let is_cloud = workspace.kind == WorkspaceKind::Cloud;
         let palette = self.palette;
@@ -105,7 +108,7 @@ impl SettingsModal {
             let row = action(tab.id(), palette, stops, window, app, move |_, app| {
                 select(&selection, tab, app);
             })
-            .snapshot_text(tab.nav_label(t))
+            .snapshot_text(tab.nav_label(t, b))
             .bg(if page == tab {
                 palette.hover_color
             } else {
@@ -128,7 +131,7 @@ impl SettingsModal {
                         .text_color(icon_color),
                 )
             })
-            .child(div().min_w_0().truncate().child(tab.nav_label(t)))
+            .child(div().min_w_0().truncate().child(tab.nav_label(t, b)))
         };
         let nav = div()
             .snapshot("desktop.settings.navigation", Some(MODAL_ID))
@@ -162,11 +165,27 @@ impl SettingsModal {
                     )
                     .children(tabs.iter().copied().map(&mut item))
             };
+            let general: &[Page] = if notifications {
+                &Page::GENERAL_SIGNED_IN
+            } else {
+                &Page::GENERAL
+            };
+            let general: Vec<Page> = general
+                .iter()
+                .copied()
+                .chain(billing.account.then_some(Page::Billing))
+                .collect();
             let tabs: &[Page] = if is_cloud {
                 &Page::WORKSPACE_CLOUD
             } else {
                 &Page::WORKSPACE
             };
+            let tabs: Vec<Page> = tabs
+                .iter()
+                .copied()
+                .chain(billing.workspace.then_some(Page::WorkspaceBilling))
+                .chain(billing.license.then_some(Page::License))
+                .collect();
             let body = div()
                 .flex()
                 .flex_col()
@@ -174,15 +193,8 @@ impl SettingsModal {
                 .min_h(ui::relative(1.0))
                 .gap(px(16.0))
                 .pb(px(12.0))
-                .child(group(
-                    general_header,
-                    if notifications {
-                        &Page::GENERAL_SIGNED_IN
-                    } else {
-                        &Page::GENERAL
-                    },
-                ))
-                .child(group(workspace_header, tabs))
+                .child(group(general_header, &general))
+                .child(group(workspace_header, &tabs))
                 .child(div().flex_1())
                 .child(item(Page::About));
             nav.w(px(width))
@@ -196,9 +208,18 @@ impl SettingsModal {
                 &Page::ALL
             };
             let tabs = tabs.iter().copied().flat_map(|tab| {
-                let extra =
-                    (notifications && tab == Page::Shortcuts).then_some(Page::Notifications);
-                std::iter::once(tab).chain(extra)
+                let extra: &[Page] = match tab {
+                    Page::Shortcuts => &[Page::Notifications, Page::Billing],
+                    Page::Storage => &[Page::WorkspaceBilling, Page::License],
+                    _ => &[],
+                };
+                let shown = extra.iter().copied().filter(|page| match page {
+                    Page::Notifications => notifications,
+                    Page::Billing => billing.account,
+                    Page::WorkspaceBilling => billing.workspace,
+                    _ => billing.license,
+                });
+                std::iter::once(tab).chain(shown)
             });
             nav.pt(px(12.0)).pb(px(6.0)).child(
                 div()

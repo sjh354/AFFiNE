@@ -114,6 +114,7 @@ pub struct DesktopCloud {
     checked_flow: bool,
     pub(crate) notice: Option<String>,
     pub(super) committed_workspace: Option<affine_client::enable_cloud::SwitchCommit>,
+    pub(super) billing: Option<Box<dyn affine_client::remote::BillingPort>>,
 }
 
 impl DesktopCloud {
@@ -137,6 +138,7 @@ impl DesktopCloud {
             checked_flow: false,
             committed_workspace: None,
             notice: None,
+            billing: None,
         }
     }
 
@@ -160,6 +162,7 @@ impl DesktopCloud {
     pub(crate) fn publish(&self, state: &mut DesktopCloudState) {
         state.native = self.registry.can_add_self_hosted();
         state.servers = self.registry.list().to_vec();
+        state.has_billing_port = self.billing.is_some();
         state.accounts.clone_from(&self.accounts);
         let visible = self.coordinator.visible_accounts();
         state.access = visible
@@ -185,6 +188,8 @@ impl DesktopCloud {
             .filter_map(|scope| Some((scope.clone(), self.coordinator.session_epoch(scope)?)))
             .collect();
         self.publish_account_security(state);
+        let access = &state.access;
+        (state.billing).retain_active(|scope| access.get(scope) == Some(&AccountAccess::Active));
         state.workspace_access = self
             .accounts
             .iter()

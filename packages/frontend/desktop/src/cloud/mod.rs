@@ -1,6 +1,7 @@
 //! Desktop account, workspace, and collaboration state.
 
 mod account_ops;
+mod billing_ops;
 pub(crate) mod chrome;
 pub mod collab;
 pub(crate) mod comments;
@@ -34,6 +35,8 @@ mod workspace_settings_ops;
 
 pub use account_ops::AccountSecurityState;
 pub(crate) use account_ops::DeferredAccountAction;
+pub(crate) use billing_ops::{BillingEntry, BillingTarget, next_billing_view};
+pub use billing_ops::{BillingState, INVOICE_PAGE_SIZE};
 pub use collab::{
     DesktopCollabPorts, DesktopCollabState, DesktopCopyBlobs, DesktopLocalCopyHost,
     HistoryModalState, HistoryTab, InviteModalState, InviteOutcomeKind, LeaveWorkspaceChoice,
@@ -127,6 +130,9 @@ pub struct DesktopCloudState {
     pub(crate) accounts: BTreeMap<AccountScope, DesktopCloudAccount>,
     pub(crate) account_security: BTreeMap<AccountScope, AccountSecurityState>,
     pub(crate) settings: CloudSettingsState,
+    pub(crate) billing: BillingState,
+    /// The composition root gave the cloud a billing port.
+    pub(crate) has_billing_port: bool,
     pub(crate) session_ids: BTreeMap<AccountScope, String>,
     pub(crate) access: BTreeMap<AccountScope, AccountAccess>,
     pub(crate) auth_generations: BTreeMap<AccountScope, u64>,

@@ -1,11 +1,13 @@
 //! Localized UI copy for the desktop settings modal.
 
+mod billing;
 mod cjk;
 mod cloud;
 mod european;
 mod rows;
 mod storage;
 
+pub(super) use billing::{BillingStrings, billing_strings};
 pub(super) use cloud::CloudStrings;
 pub(super) use rows::RowStrings;
 pub(super) use storage::StorageStrings;

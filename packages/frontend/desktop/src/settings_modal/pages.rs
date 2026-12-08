@@ -11,7 +11,7 @@ use ui_tokens::icons;
 use super::{
     MODAL_ID, SettingsModal,
     controls::{FocusStops, control_row, control_section, description_text, picker, section},
-    i18n::{SettingsStrings, strings_for},
+    i18n::{BillingStrings, SettingsStrings, billing_strings, strings_for},
 };
 use crate::{DesktopPalette, state::ThemePreference};
 
@@ -27,6 +27,12 @@ pub(super) enum Page {
     Properties,
     Members,
     Storage,
+    /// The account billing of a server that takes payments.
+    Billing,
+    /// The billing of a team workspace that the account owns.
+    WorkspaceBilling,
+    /// The license of a self-hosted workspace that the account owns.
+    License,
     About,
 }
 
@@ -77,6 +83,9 @@ impl Page {
             Self::Properties => ("Properties", "desktop.settings.properties"),
             Self::Members => ("Members", "desktop.settings.members"),
             Self::Storage => ("Storage", "desktop.settings.storage"),
+            Self::Billing => ("Billing", "desktop.settings.billing"),
+            Self::WorkspaceBilling => ("Billing", "desktop.settings.workspace_billing"),
+            Self::License => ("License", "desktop.settings.license"),
             Self::About => ("About", "desktop.settings.about"),
         }
     }
@@ -85,7 +94,7 @@ impl Page {
         self.labels().1
     }
 
-    pub(super) fn nav_label(self, t: &SettingsStrings) -> &'static str {
+    pub(super) fn nav_label(self, t: &SettingsStrings, b: &BillingStrings) -> &'static str {
         match self {
             Self::Account => t.account[0],
             Self::Appearance => t.nav_appearance,
@@ -96,6 +105,8 @@ impl Page {
             Self::Properties => t.nav_properties,
             Self::Members => t.nav_members,
             Self::Storage => t.nav_storage,
+            Self::Billing | Self::WorkspaceBilling => b.nav_billing,
+            Self::License => b.nav_license,
             Self::About => t.nav_about,
         }
     }
@@ -116,6 +127,7 @@ impl Page {
             Self::Properties => &icons::PROPERTY,
             Self::Members => &icons::COLLABORATION,
             Self::Storage => &icons::SAVE,
+            Self::Billing | Self::WorkspaceBilling | Self::License => &icons::FILE,
             Self::About => &icons::INFORMATION,
         }
     }
@@ -178,6 +190,19 @@ impl SettingsModal {
                 self.storage_description(t, app),
                 self.workspace_storage_sections(stacked, stops, window, app),
             ),
+            Page::Billing | Page::WorkspaceBilling | Page::License => {
+                let b = billing_strings(&self.shell.read(app).state().display_language);
+                let (title, description) = match page {
+                    Page::Billing => (b.nav_billing, b.account_desc),
+                    Page::WorkspaceBilling => (b.nav_billing, b.workspace_desc),
+                    _ => (b.nav_license, b.license_desc),
+                };
+                (
+                    title,
+                    description,
+                    self.billing_sections(page, b, stops, window, app),
+                )
+            }
             Page::About => (
                 t.about_title,
                 t.about_desc,

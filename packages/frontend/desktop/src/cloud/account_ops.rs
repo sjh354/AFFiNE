@@ -373,7 +373,7 @@ impl DesktopShellView {
     }
 
     /// Start the action that waited for the runtime, if its account keeps the same sign-in.
-    fn run_deferred_account_action(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn run_deferred_account_action(&mut self, cx: &mut Context<Self>) {
         let live = self.deferred_account_action();
         let Some((scope, _)) = self.cloud.deferred_sign_out.clone() else {
             return;
