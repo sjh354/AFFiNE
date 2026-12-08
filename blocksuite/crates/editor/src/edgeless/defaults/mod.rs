@@ -18,7 +18,7 @@ use super::{BRUSH_LINE_WIDTHS, HIGHLIGHTER_LINE_WIDTHS, ShapePreset};
 pub use props::EdgelessProps;
 
 /// A BlockSuite `Color`: one value, `{ normal }`, or a `{ dark, light }` pair.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum EdgelessColor {
     Single(String),
@@ -38,6 +38,15 @@ impl EdgelessColor {
         }
     }
 
+    fn theme_pair(&self) -> (&str, &str) {
+        match self {
+            Self::Single(value) | Self::Normal { normal: value } => {
+                (value.as_str(), value.as_str())
+            }
+            Self::Themed { dark, light } => (dark.as_str(), light.as_str()),
+        }
+    }
+
     /// The color as the read side models it, for painting.
     pub fn to_color_value(&self) -> ColorValue {
         match self {
@@ -48,6 +57,25 @@ impl EdgelessColor {
                 light: light.clone(),
                 dark: dark.clone(),
             },
+        }
+    }
+}
+
+impl PartialEq for EdgelessColor {
+    fn eq(&self, other: &Self) -> bool {
+        let (ad, al) = self.theme_pair();
+        let (bd, bl) = other.theme_pair();
+        ad.eq_ignore_ascii_case(bd) && al.eq_ignore_ascii_case(bl)
+    }
+}
+
+impl Eq for EdgelessColor {}
+
+impl From<ColorValue> for EdgelessColor {
+    fn from(value: ColorValue) -> Self {
+        match value {
+            ColorValue::Single(raw) => Self::Single(raw),
+            ColorValue::Themed { light, dark } => Self::Themed { dark, light },
         }
     }
 }
@@ -559,6 +587,27 @@ impl EdgelessDefaults {
             ShapePreset::Triangle => &self.shape_triangle,
             ShapePreset::RoundedRect => &self.shape_rounded_rect,
         }
+    }
+
+    pub fn shape_mut(&mut self, preset: ShapePreset) -> &mut ShapeProps {
+        match preset {
+            ShapePreset::Rect => &mut self.shape_rect,
+            ShapePreset::Ellipse => &mut self.shape_ellipse,
+            ShapePreset::Diamond => &mut self.shape_diamond,
+            ShapePreset::Triangle => &mut self.shape_triangle,
+            ShapePreset::RoundedRect => &mut self.shape_rounded_rect,
+        }
+    }
+
+    /// JSON object containing only the leaves that differ from [`EdgelessDefaults::default`].
+    pub fn diff_json(&self) -> Value {
+        let Ok(current) = serde_json::to_value(self) else {
+            return Value::Object(serde_json::Map::new());
+        };
+        let Ok(base) = serde_json::to_value(Self::default()) else {
+            return Value::Object(serde_json::Map::new());
+        };
+        wire::diff_object(&current, &base).unwrap_or_else(|| Value::Object(serde_json::Map::new()))
     }
 
     /// The JSON of one group.

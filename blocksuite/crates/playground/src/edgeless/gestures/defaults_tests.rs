@@ -529,4 +529,37 @@ mod cases {
             .unwrap();
         });
     }
+
+    #[test]
+    fn shape_creation_preserves_explicit_preset_radius_over_defaults() {
+        let mut d = EdgelessDefaults::default();
+        d.shape_rounded_rect.radius = 0.0;
+        d.shape_rounded_rect.fill_color = EdgelessColor::single("#ff5500");
+        d.shape_rect.radius = 0.4;
+        d.shape_rect.fill_color = EdgelessColor::single("#0055ff");
+
+        let (_, app, win, _) = start_edgeless_toolbar_view();
+        app.update(|cx| {
+            win.update(cx, |v, w, cx| {
+                v.set_edgeless_defaults(d, cx);
+                let rounded_id = created(v, w, cx, "shape", |v, w, cx| {
+                    release(v, shape(ShapePreset::RoundedRect, 100.0), w, cx)
+                });
+                let rect_id = created(v, w, cx, "shape", |v, w, cx| {
+                    release(v, shape(ShapePreset::Rect, 340.0), w, cx)
+                });
+                assert_props(
+                    "roundedRect explicit radius",
+                    &props(v, &rounded_id),
+                    &[("/radius", json!(0.1)), ("/fillColor", json!("#ff5500"))],
+                );
+                assert_props(
+                    "rect explicit radius",
+                    &props(v, &rect_id),
+                    &[("/radius", json!(0.0)), ("/fillColor", json!("#0055ff"))],
+                );
+            })
+            .unwrap();
+        });
+    }
 }

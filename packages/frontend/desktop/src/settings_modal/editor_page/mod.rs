@@ -3,6 +3,8 @@
 mod edgeless;
 mod edgeless_controls;
 mod edgeless_i18n;
+mod edgeless_preview;
+mod edgeless_shapes;
 #[cfg(test)]
 mod edgeless_tests;
 

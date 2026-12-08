@@ -418,7 +418,7 @@ impl PlaygroundView {
                                 page,
                                 &defaults,
                                 EdgelessPropsKey::Shape(shape_type),
-                                &[],
+                                &["radius"],
                                 (&surface_id, &elem_id_clone),
                                 now_ms,
                             )

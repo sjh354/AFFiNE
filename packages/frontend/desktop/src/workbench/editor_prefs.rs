@@ -116,21 +116,13 @@ pub(crate) fn save_editor_settings_to(path: Option<&std::path::Path>, settings: 
             DISPLAY_BACKLINKS_KEY,
             b(settings.display_bi_directional_link),
         );
-        let serialized = if settings.edgeless_defaults == EdgelessDefaults::default() {
-            "{}".to_owned()
-        } else {
-            serde_json::to_string(&settings.edgeless_defaults).unwrap_or_else(|_| "{}".to_owned())
-        };
+        let serialized = serde_json::to_string(&settings.edgeless_defaults.diff_json())
+            .unwrap_or_else(|_| "{}".to_owned());
         crate::wasm_entry::web_local_storage_set(EDGELESS_DEFAULTS_KEY, &serialized);
     }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(path) = path {
-        let edgeless_value = if settings.edgeless_defaults == EdgelessDefaults::default() {
-            serde_json::json!({})
-        } else {
-            serde_json::to_value(&settings.edgeless_defaults)
-                .unwrap_or_else(|_| serde_json::json!({}))
-        };
+        let edgeless_value = settings.edgeless_defaults.diff_json();
         let _ = prefs_file::write(
             path,
             &[

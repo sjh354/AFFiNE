@@ -300,3 +300,36 @@ fn props_keys_follow_get_last_props_key() {
         );
     }
 }
+
+#[test]
+fn semantic_color_equality_keeps_default_single_swatches_clean_with_zero_overrides() {
+    assert_eq!(
+        EdgelessColor::single("#fcd34d"),
+        EdgelessColor::themed("#FCD34D", "#fcd34d")
+    );
+    assert_eq!(
+        EdgelessColor::Normal {
+            normal: "#929292".into()
+        },
+        EdgelessColor::themed("#929292", "#929292")
+    );
+    assert_ne!(
+        EdgelessColor::single("#000000"),
+        EdgelessColor::themed("#ffffff", "#000000")
+    );
+
+    let mut d = EdgelessDefaults::default();
+    d.shape_rect.fill_color = EdgelessColor::single("#fcd34d");
+    d.shape_rect.stroke_color = EdgelessColor::single("#fcd34d");
+    d.connector.stroke = EdgelessColor::single("#929292");
+    assert_eq!(d, EdgelessDefaults::default());
+    assert_eq!(d.diff_json(), json!({}));
+    assert!(
+        d.creation_overrides(EdgelessPropsKey::Shape(ShapePreset::Rect), &[])
+            .is_empty()
+    );
+    assert!(
+        d.creation_overrides(EdgelessPropsKey::Connector, &[])
+            .is_empty()
+    );
+}

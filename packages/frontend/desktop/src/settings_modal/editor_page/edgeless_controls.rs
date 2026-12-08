@@ -1,9 +1,12 @@
-//! Reusable controls for the Edgeless default property settings section.
+//! Reusable controls and shared palettes for the Edgeless default property settings section.
 
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 use blocksuite_editor::{
-    edgeless::{BRUSH_LINE_WIDTHS, EdgelessColor, EdgelessDefaults, PaletteSwatch},
+    edgeless::{
+        BRUSH_LINE_WIDTHS, EdgelessColor, EdgelessDefaults, PaletteSwatch,
+        defaults::{FontFamily, FontStyle, FontWeight as EdgelessFontWeight, TextAlign},
+    },
     theme::PlaygroundTheme,
 };
 use ui::{
@@ -12,36 +15,142 @@ use ui::{
 };
 use ui_tokens::ThemeMode;
 
-use super::update_editor_setting;
+use super::{edgeless_i18n::EdgelessStrings, update_editor_setting};
 use crate::{
     DesktopFlexExt, DesktopPalette,
     settings_modal::{
         MODAL_ID,
-        controls::{FocusStops, focus_stop, focus_stop_named},
+        controls::{FocusStop, FocusStops, focus_stop},
     },
     workbench::DesktopShellView,
 };
 
-fn swatch_to_edgeless_color(swatch: PaletteSwatch) -> EdgelessColor {
-    if swatch.light.eq_ignore_ascii_case(swatch.dark) {
-        EdgelessColor::single(swatch.light)
-    } else {
-        EdgelessColor::themed(swatch.dark, swatch.light)
+pub(super) const STROKE_SHORT_PALETTES: [PaletteSwatch; 9] = [
+    PaletteSwatch::themed("Black", "#000000", "#ffffff"),
+    PaletteSwatch::single("Grey", "#929292"),
+    PaletteSwatch::single("Red", "#fb7081"),
+    PaletteSwatch::single("Orange", "#ff8c38"),
+    PaletteSwatch::single("Yellow", "#fcd34d"),
+    PaletteSwatch::single("Green", "#3cbc36"),
+    PaletteSwatch::single("Blue", "#84cfff"),
+    PaletteSwatch::single("Purple", "#6e52df"),
+    PaletteSwatch::single("Magenta", "#e96cab"),
+];
+
+pub(super) const FRAME_FILL_PALETTES: [PaletteSwatch; 10] = [
+    PaletteSwatch::single("Transparent", "transparent"),
+    PaletteSwatch::single("LightRed", "#fce5e6"),
+    PaletteSwatch::single("LightOrange", "#ffebd5"),
+    PaletteSwatch::single("LightYellow", "#fffbd5"),
+    PaletteSwatch::single("LightGreen", "#f1fdf4"),
+    PaletteSwatch::single("LightBlue", "#e6f5ff"),
+    PaletteSwatch::themed("LightPurple", "#ede9ff", "#d7cdff"),
+    PaletteSwatch::single("LightMagenta", "#ffecf6"),
+    PaletteSwatch::single("LightGrey", "#e6e6e6"),
+    PaletteSwatch::themed("White", "#ffffff", "#000000"),
+];
+
+pub(super) const SHAPE_FILL_PALETTES: [PaletteSwatch; 12] = [
+    PaletteSwatch::single("Transparent", "transparent"),
+    PaletteSwatch::single("Yellow", "#fcd34d"),
+    PaletteSwatch::single("LightRed", "#fce5e6"),
+    PaletteSwatch::single("LightOrange", "#ffebd5"),
+    PaletteSwatch::single("LightYellow", "#fffbd5"),
+    PaletteSwatch::single("LightGreen", "#f1fdf4"),
+    PaletteSwatch::single("LightBlue", "#e6f5ff"),
+    PaletteSwatch::themed("LightPurple", "#ede9ff", "#d7cdff"),
+    PaletteSwatch::single("LightMagenta", "#ffecf6"),
+    PaletteSwatch::single("LightGrey", "#e6e6e6"),
+    PaletteSwatch::themed("White", "#ffffff", "#000000"),
+    PaletteSwatch::themed("Black", "#000000", "#ffffff"),
+];
+
+pub(super) const SHAPE_TEXT_SHORT_PALETTES: [PaletteSwatch; 10] = [
+    PaletteSwatch::single("Black", "#000000"),
+    PaletteSwatch::single("White", "#ffffff"),
+    PaletteSwatch::single("Grey", "#929292"),
+    PaletteSwatch::single("Red", "#fb7081"),
+    PaletteSwatch::single("Orange", "#ff8c38"),
+    PaletteSwatch::single("Yellow", "#fcd34d"),
+    PaletteSwatch::single("Green", "#3cbc36"),
+    PaletteSwatch::single("Blue", "#84cfff"),
+    PaletteSwatch::single("Purple", "#6e52df"),
+    PaletteSwatch::single("Magenta", "#e96cab"),
+];
+
+pub(super) const TEXT_FONTS: [(&str, &str, FontFamily); 7] = [
+    ("inter", "Inter", FontFamily::Inter),
+    ("poppins", "Poppins", FontFamily::Poppins),
+    ("satoshi", "Satoshi", FontFamily::Satoshi),
+    ("kalam", "Kalam", FontFamily::Kalam),
+    ("lora", "Lora", FontFamily::Lora),
+    ("bebas_neue", "BebasNeue", FontFamily::BebasNeue),
+    ("orelega_one", "OrelegaOne", FontFamily::OrelegaOne),
+];
+
+pub(super) const SHAPE_FONT_SIZES: [(&str, &str, f64); 6] = [
+    ("16", "16px", 16.0),
+    ("20", "20px", 20.0),
+    ("24", "24px", 24.0),
+    ("32", "32px", 32.0),
+    ("40", "40px", 40.0),
+    ("64", "64px", 64.0),
+];
+
+pub(super) fn font_style_opts(t: &EdgelessStrings) -> [(&'static str, &'static str, FontStyle); 2] {
+    [
+        ("normal", t.style_normal, FontStyle::Normal),
+        ("italic", t.style_italic, FontStyle::Italic),
+    ]
+}
+
+pub(super) fn font_weight_opts(
+    t: &EdgelessStrings,
+) -> [(&'static str, &'static str, EdgelessFontWeight); 5] {
+    [
+        ("300", t.weights[0], EdgelessFontWeight::Light),
+        ("400", t.weights[1], EdgelessFontWeight::Regular),
+        ("500", t.weights[2], EdgelessFontWeight::Medium),
+        ("600", t.weights[3], EdgelessFontWeight::SemiBold),
+        ("700", t.weights[4], EdgelessFontWeight::Bold),
+    ]
+}
+
+pub(super) fn text_align_opts(t: &EdgelessStrings) -> [(&'static str, &'static str, TextAlign); 3] {
+    [
+        ("left", t.align_left, TextAlign::Left),
+        ("center", t.align_center, TextAlign::Center),
+        ("right", t.align_right, TextAlign::Right),
+    ]
+}
+
+/// Captures the first focusable control of a settings card so activating its `Reset` button
+/// (which becomes disabled on reset) moves focus cleanly into that card.
+#[derive(Clone, Default)]
+pub(super) struct CardFocusAnchor(Rc<RefCell<Option<FocusStop>>>);
+
+impl CardFocusAnchor {
+    pub(super) fn record(&self, stop: &FocusStop) {
+        let mut slot = self.0.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(stop.clone());
+        }
+    }
+
+    pub(super) fn focus(&self, window: &mut Window, app: &mut App) {
+        if let Some(target) = self.0.borrow().as_ref() {
+            target.reveal(window);
+            window.focus(&target.handle, app);
+            window.refresh();
+        }
     }
 }
 
-fn color_matches_swatch(color: &EdgelessColor, swatch: PaletteSwatch) -> bool {
-    match color {
-        EdgelessColor::Single(raw) | EdgelessColor::Normal { normal: raw } => {
-            raw.eq_ignore_ascii_case(swatch.light) && raw.eq_ignore_ascii_case(swatch.dark)
-        }
-        EdgelessColor::Themed { dark, light } => {
-            dark.eq_ignore_ascii_case(swatch.dark) && light.eq_ignore_ascii_case(swatch.light)
-        }
-    }
+pub(super) fn color_matches_swatch(color: &EdgelessColor, swatch: PaletteSwatch) -> bool {
+    *color == EdgelessColor::from(swatch.to_color_value())
 }
 
-fn playground_theme(mode: ThemeMode) -> PlaygroundTheme {
+pub(super) fn playground_theme(mode: ThemeMode) -> PlaygroundTheme {
     match mode {
         ThemeMode::Light => PlaygroundTheme::Light,
         ThemeMode::Dark => PlaygroundTheme::Dark,
@@ -53,11 +162,25 @@ fn is_activate_key(event: &ui::KeyDownEvent) -> bool {
         && !event.keystroke.modifiers.modified()
 }
 
+fn radio_nav_index(key: &str, selected_idx: usize, len: usize) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    match key {
+        "left" | "up" => Some((selected_idx + len - 1) % len),
+        "right" | "down" => Some((selected_idx + 1) % len),
+        "home" => Some(0),
+        "end" => Some(len - 1),
+        _ => None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn reset_button(
     id: &'static str,
     label: &'static str,
     dirty: bool,
+    fallback: CardFocusAnchor,
     palette: DesktopPalette,
     stops: &mut FocusStops,
     window: &mut Window,
@@ -84,6 +207,7 @@ pub(super) fn reset_button(
         let focused = focus.is_focused(window) && window.last_input_was_keyboard();
         let down_focus = focus.clone();
         let key_stop = stop.clone();
+        let click_fallback = fallback.clone();
         let on_reset: Rc<dyn Fn(&mut App)> = Rc::new(on_reset);
         let key_reset = on_reset.clone();
         btn = btn
@@ -100,13 +224,17 @@ pub(super) fn reset_button(
             .on_mouse_down(MouseButton::Left, move |_, window, app| {
                 window.focus(&down_focus, app);
             })
-            .on_click(move |_, _, app| on_reset(app))
+            .on_click(move |_, window, app| {
+                on_reset(app);
+                click_fallback.focus(window, app);
+            })
             .on_key_down(move |event, window, app| {
                 if !is_activate_key(event) {
                     return;
                 }
                 key_stop.reveal(window);
                 key_reset(app);
+                fallback.focus(window, app);
                 window.prevent_default();
                 app.stop_propagation();
             })
@@ -146,6 +274,7 @@ pub(super) fn setting_row_line(
 pub(super) fn group_card(
     title: &'static str,
     reset_btn: Div,
+    preview: Div,
     rows: Vec<Div>,
     palette: DesktopPalette,
 ) -> Div {
@@ -175,6 +304,7 @@ pub(super) fn group_card(
                 )
                 .child(reset_btn),
         )
+        .child(preview)
         .children(rows)
 }
 
@@ -186,26 +316,74 @@ pub(super) fn swatch_strip(
     mode: ThemeMode,
     palette: DesktopPalette,
     shell: &WeakEntity<DesktopShellView>,
+    anchor: Option<&CardFocusAnchor>,
     stops: &mut FocusStops,
     window: &mut Window,
     app: &mut App,
     apply: impl Fn(&mut EdgelessDefaults, EdgelessColor) + Copy + 'static,
 ) -> Div {
     let theme = playground_theme(mode);
-    let mut row = div().flex().flex_wrap().items_center().gap(px(6.0));
+    let selected_idx = palettes
+        .iter()
+        .position(|s| color_matches_swatch(current, *s))
+        .unwrap_or(0);
+    let stop = focus_stop(prefix, stops, window, app);
+    if let Some(a) = anchor {
+        a.record(&stop);
+    }
+    let group_focus = stop.handle.clone();
+    let group_focused = group_focus.is_focused(window);
+    let keyboard_focus = group_focused && window.last_input_was_keyboard();
+    let key_stop = stop.clone();
+    let key_weak = shell.clone();
+    let colors: Rc<Vec<EdgelessColor>> = Rc::new(
+        palettes
+            .iter()
+            .map(|s| EdgelessColor::from(s.to_color_value()))
+            .collect(),
+    );
+    let mut row = div()
+        .id(prefix)
+        .snapshot(ui::snap_id!("{prefix}"), Some(MODAL_ID))
+        .snapshot_focused(group_focused)
+        .track_focus(&group_focus)
+        .p(px(2.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(if keyboard_focus {
+            palette.accent
+        } else {
+            ui::transparent_black()
+        })
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0))
+        .on_key_down(move |event, window, app| {
+            if event.keystroke.modifiers.modified() {
+                return;
+            }
+            let Some(next_idx) =
+                radio_nav_index(event.keystroke.key.as_str(), selected_idx, colors.len())
+            else {
+                return;
+            };
+            key_stop.reveal(window);
+            let next = colors[next_idx].clone();
+            update_editor_setting(&key_weak, app, move |state| {
+                apply(&mut state.editor_settings.edgeless_defaults, next);
+            });
+            window.prevent_default();
+            app.stop_propagation();
+        })
+        .child(stop.probe());
     for swatch in palettes {
         let selected = color_matches_swatch(current, *swatch);
         let id = format!("{prefix}.{}", swatch.key.to_ascii_lowercase());
         let id_owned: ui::SharedString = id.clone().into();
-        let stop = focus_stop_named(ui::ElementId::Name(id_owned.clone()), stops, window, app);
-        let focus = stop.handle.clone();
-        let down_focus = focus.clone();
-        let key_stop = stop.clone();
-        let focused = focus.is_focused(window) && window.last_input_was_keyboard();
+        let down_focus = group_focus.clone();
         let weak = shell.clone();
-        let key_weak = shell.clone();
-        let target_color = swatch_to_edgeless_color(*swatch);
-        let key_color = target_color.clone();
+        let target_color = EdgelessColor::from(swatch.to_color_value());
         let fill = swatch.resolve_hsla(theme);
         let mut dot = div()
             .size(px(16.0))
@@ -225,16 +403,14 @@ pub(super) fn swatch_strip(
         let chip = div()
             .id(ui::ElementId::Name(id_owned))
             .snapshot(ui::snap_id!("{id}"), Some(MODAL_ID))
-            .snapshot_focused(focus.is_focused(window))
             .snapshot_text(swatch.key)
-            .track_focus(&focus)
             .size(px(24.0))
             .rounded(px(12.0))
             .flex()
             .items_center()
             .justify_center()
             .border_2()
-            .border_color(if selected || focused {
+            .border_color(if selected {
                 palette.accent
             } else {
                 ui::transparent_black()
@@ -250,51 +426,95 @@ pub(super) fn swatch_strip(
                     apply(&mut state.editor_settings.edgeless_defaults, next);
                 });
             })
-            .on_key_down(move |event, window, app| {
-                if !is_activate_key(event) {
-                    return;
-                }
-                key_stop.reveal(window);
-                let next = key_color.clone();
-                update_editor_setting(&key_weak, app, move |state| {
-                    apply(&mut state.editor_settings.edgeless_defaults, next);
-                });
-                window.prevent_default();
-                app.stop_propagation();
-            })
-            .child(dot)
-            .child(stop.probe());
+            .child(dot);
         row = row.child(chip);
     }
-    row
+    div().child(row)
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn choice_pills<T: Copy + PartialEq + 'static>(
+pub(super) fn choice_pills_with<T: Copy + PartialEq + 'static>(
     prefix: &'static str,
     options: &[(&'static str, &'static str, T)],
     current: T,
     disabled: bool,
     palette: DesktopPalette,
-    shell: &WeakEntity<DesktopShellView>,
+    anchor: Option<&CardFocusAnchor>,
     stops: &mut FocusStops,
     window: &mut Window,
     app: &mut App,
-    apply: impl Fn(&mut EdgelessDefaults, T) + Copy + 'static,
+    on_select: impl Fn(T, &mut App) + 'static,
 ) -> Div {
-    let mut row = div().flex().flex_wrap().items_center().gap(px(4.0));
+    let on_select: Rc<dyn Fn(T, &mut App)> = Rc::new(on_select);
+    let selected_idx = options
+        .iter()
+        .position(|(_, _, v)| *v == current)
+        .unwrap_or(0);
+    let mut row = div()
+        .id(prefix)
+        .snapshot(ui::snap_id!("{prefix}"), Some(MODAL_ID))
+        .p(px(2.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(ui::transparent_black())
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(4.0));
+    let mut group_focus = None;
+    if !disabled {
+        let stop = focus_stop(prefix, stops, window, app);
+        if let Some(a) = anchor {
+            a.record(&stop);
+        }
+        let focus = stop.handle.clone();
+        let focused = focus.is_focused(window);
+        let keyboard_focus = focused && window.last_input_was_keyboard();
+        let key_stop = stop.clone();
+        let key_select = on_select.clone();
+        let values: Rc<Vec<T>> = Rc::new(options.iter().map(|(_, _, v)| *v).collect());
+        row = row
+            .snapshot_focused(focused)
+            .track_focus(&focus)
+            .border_color(if keyboard_focus {
+                palette.accent
+            } else {
+                ui::transparent_black()
+            })
+            .on_key_down(move |event, window, app| {
+                if event.keystroke.modifiers.modified() {
+                    return;
+                }
+                let Some(next_idx) =
+                    radio_nav_index(event.keystroke.key.as_str(), selected_idx, values.len())
+                else {
+                    return;
+                };
+                key_stop.reveal(window);
+                key_select(values[next_idx], app);
+                window.prevent_default();
+                app.stop_propagation();
+            })
+            .child(stop.probe());
+        group_focus = Some(focus);
+    }
     for &(key, label, value) in options {
         let selected = current == value;
         let id = format!("{prefix}.{key}");
         let id_owned: ui::SharedString = id.clone().into();
         let mut pill = div()
-            .id(ui::ElementId::Name(id_owned.clone()))
+            .id(ui::ElementId::Name(id_owned))
             .snapshot(ui::snap_id!("{id}"), Some(MODAL_ID))
             .snapshot_text(label)
             .h(px(26.0))
             .px(px(9.0))
             .rounded(px(6.0))
             .border_1()
+            .border_color(if selected {
+                palette.accent
+            } else {
+                palette.border
+            })
             .bg(if selected {
                 palette.hover_color
             } else {
@@ -315,55 +535,56 @@ pub(super) fn choice_pills<T: Copy + PartialEq + 'static>(
             .items_center()
             .child(label);
         if disabled {
-            pill = pill
-                .border_color(if selected {
-                    palette.accent
-                } else {
-                    palette.border
-                })
-                .opacity(0.45);
+            pill = pill.opacity(0.45);
         } else {
-            let stop = focus_stop_named(ui::ElementId::Name(id_owned), stops, window, app);
-            let focus = stop.handle.clone();
-            let down_focus = focus.clone();
-            let key_stop = stop.clone();
-            let focused = focus.is_focused(window) && window.last_input_was_keyboard();
-            let weak = shell.clone();
-            let key_weak = shell.clone();
+            let down_focus = group_focus.clone();
+            let click_select = on_select.clone();
             pill = pill
-                .snapshot_focused(focus.is_focused(window))
-                .track_focus(&focus)
-                .border_color(if selected || focused {
-                    palette.accent
-                } else {
-                    palette.border
-                })
                 .cursor_pointer()
                 .hover(move |s| s.bg(palette.hover_overlay))
                 .on_mouse_down(MouseButton::Left, move |_, window, app| {
-                    window.focus(&down_focus, app);
-                })
-                .on_click(move |_, _, app| {
-                    update_editor_setting(&weak, app, move |state| {
-                        apply(&mut state.editor_settings.edgeless_defaults, value);
-                    });
-                })
-                .on_key_down(move |event, window, app| {
-                    if !is_activate_key(event) {
-                        return;
+                    if let Some(f) = &down_focus {
+                        window.focus(f, app);
                     }
-                    key_stop.reveal(window);
-                    update_editor_setting(&key_weak, app, move |state| {
-                        apply(&mut state.editor_settings.edgeless_defaults, value);
-                    });
-                    window.prevent_default();
-                    app.stop_propagation();
                 })
-                .child(stop.probe());
+                .on_click(move |_, _, app| click_select(value, app));
         }
         row = row.child(pill);
     }
-    row
+    div().child(row)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn choice_pills<T: Copy + PartialEq + 'static>(
+    prefix: &'static str,
+    options: &[(&'static str, &'static str, T)],
+    current: T,
+    disabled: bool,
+    palette: DesktopPalette,
+    shell: &WeakEntity<DesktopShellView>,
+    anchor: Option<&CardFocusAnchor>,
+    stops: &mut FocusStops,
+    window: &mut Window,
+    app: &mut App,
+    apply: impl Fn(&mut EdgelessDefaults, T) + Copy + 'static,
+) -> Div {
+    let weak = shell.clone();
+    choice_pills_with(
+        prefix,
+        options,
+        current,
+        disabled,
+        palette,
+        anchor,
+        stops,
+        window,
+        app,
+        move |value, app| {
+            update_editor_setting(&weak, app, move |state| {
+                apply(&mut state.editor_settings.edgeless_defaults, value);
+            });
+        },
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -387,6 +608,6 @@ pub(super) fn line_width_pills(
         ("12", "12px", BRUSH_LINE_WIDTHS[5]),
     ];
     choice_pills(
-        prefix, &options, current, disabled, palette, shell, stops, window, app, apply,
+        prefix, &options, current, disabled, palette, shell, None, stops, window, app, apply,
     )
 }

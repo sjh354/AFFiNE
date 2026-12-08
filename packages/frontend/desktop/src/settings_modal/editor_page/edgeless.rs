@@ -1,10 +1,10 @@
-//! Edgeless default property settings section (Note, Text, Frame, Pen, Mind Map).
+//! Edgeless default property settings section (Note, Text, Frame, Pen, Mind Map, Shapes, Connector).
 
 use blocksuite_editor::edgeless::{
-    EdgelessDefaults, NOTE_BACKGROUND_PALETTES, PaletteSwatch,
+    EdgelessDefaults, NOTE_BACKGROUND_PALETTES,
     defaults::{
-        BrushProps, EdgelessTextProps, FontFamily, FontStyle, FontWeight as EdgelessFontWeight,
-        FrameProps, LineWidth, MindmapProps, NoteProps, NoteShadow, StrokeStyle, TextAlign,
+        BrushProps, ConnectorProps, EdgelessTextProps, FrameProps, LineWidth, MindmapProps,
+        NoteProps, NoteShadow, StrokeStyle,
     },
 };
 use blocksuite_playground_doc::read::{MindmapLayoutType, MindmapStyle};
@@ -16,9 +16,13 @@ use ui_tokens::ThemeMode;
 
 use super::{
     edgeless_controls::{
-        choice_pills, group_card, line_width_pills, reset_button, setting_row_line, swatch_strip,
+        CardFocusAnchor, FRAME_FILL_PALETTES, STROKE_SHORT_PALETTES, TEXT_FONTS, choice_pills,
+        font_style_opts, font_weight_opts, group_card, line_width_pills, reset_button,
+        setting_row_line, swatch_strip, text_align_opts,
     },
     edgeless_i18n::EdgelessStrings,
+    edgeless_preview::{frame_preview, mindmap_preview, note_preview, pen_preview, text_preview},
+    edgeless_shapes::{build_connector_card, build_shapes_card},
     update_editor_setting,
 };
 use crate::{
@@ -26,41 +30,6 @@ use crate::{
     settings_modal::{MODAL_ID, controls::FocusStops},
     workbench::DesktopShellView,
 };
-
-const STROKE_SHORT_PALETTES: [PaletteSwatch; 9] = [
-    PaletteSwatch::themed("Black", "#000000", "#ffffff"),
-    PaletteSwatch::single("Grey", "#929292"),
-    PaletteSwatch::single("Red", "#fb7081"),
-    PaletteSwatch::single("Orange", "#ff8c38"),
-    PaletteSwatch::single("Yellow", "#fcd34d"),
-    PaletteSwatch::single("Green", "#3cbc36"),
-    PaletteSwatch::single("Blue", "#84cfff"),
-    PaletteSwatch::single("Purple", "#6e52df"),
-    PaletteSwatch::single("Magenta", "#e96cab"),
-];
-
-const FRAME_FILL_PALETTES: [PaletteSwatch; 10] = [
-    PaletteSwatch::single("Transparent", "transparent"),
-    PaletteSwatch::single("LightRed", "#fce5e6"),
-    PaletteSwatch::single("LightOrange", "#ffebd5"),
-    PaletteSwatch::single("LightYellow", "#fffbd5"),
-    PaletteSwatch::single("LightGreen", "#f1fdf4"),
-    PaletteSwatch::single("LightBlue", "#e6f5ff"),
-    PaletteSwatch::themed("LightPurple", "#ede9ff", "#d7cdff"),
-    PaletteSwatch::single("LightMagenta", "#ffecf6"),
-    PaletteSwatch::single("LightGrey", "#e6e6e6"),
-    PaletteSwatch::themed("White", "#ffffff", "#000000"),
-];
-
-const TEXT_FONTS: [(&str, &str, FontFamily); 7] = [
-    ("inter", "Inter", FontFamily::Inter),
-    ("poppins", "Poppins", FontFamily::Poppins),
-    ("satoshi", "Satoshi", FontFamily::Satoshi),
-    ("kalam", "Kalam", FontFamily::Kalam),
-    ("lora", "Lora", FontFamily::Lora),
-    ("bebas_neue", "BebasNeue", FontFamily::BebasNeue),
-    ("orelega_one", "OrelegaOne", FontFamily::OrelegaOne),
-];
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn edgeless_section(
@@ -80,31 +49,56 @@ pub(super) fn edgeless_section(
         || defaults.edgeless_text != baseline.edgeless_text
         || defaults.frame != baseline.frame
         || defaults.brush != baseline.brush
-        || defaults.mindmap != baseline.mindmap;
+        || defaults.mindmap != baseline.mindmap
+        || defaults.shape_rect != baseline.shape_rect
+        || defaults.shape_ellipse != baseline.shape_ellipse
+        || defaults.shape_diamond != baseline.shape_diamond
+        || defaults.shape_triangle != baseline.shape_triangle
+        || defaults.shape_rounded_rect != baseline.shape_rounded_rect
+        || defaults.connector != baseline.connector;
 
+    let note_anchor = CardFocusAnchor::default();
     let reset_all_shell = weak.clone();
     let reset_all_btn = reset_button(
         "desktop.settings.editor.edgeless_defaults.reset_all",
         t.reset_all,
         any_dirty,
+        note_anchor.clone(),
         palette,
         stops,
         window,
         app,
         move |app| {
             update_editor_setting(&reset_all_shell, app, |state| {
+                let base = EdgelessDefaults::default();
                 let d = &mut state.editor_settings.edgeless_defaults;
                 d.note = NoteProps::default();
                 d.edgeless_text = EdgelessTextProps::default();
                 d.frame = FrameProps::default();
                 d.brush = BrushProps::default();
                 d.mindmap = MindmapProps::default();
+                d.shape_rect = base.shape_rect;
+                d.shape_ellipse = base.shape_ellipse;
+                d.shape_diamond = base.shape_diamond;
+                d.shape_triangle = base.shape_triangle;
+                d.shape_rounded_rect = base.shape_rounded_rect;
+                d.connector = ConnectorProps::default();
             });
         },
     );
 
     let note_card = build_note_card(
-        &weak, defaults, &baseline, t, mode, stacked, palette, stops, window, app,
+        &weak,
+        defaults,
+        &baseline,
+        t,
+        mode,
+        stacked,
+        palette,
+        note_anchor,
+        stops,
+        window,
+        app,
     );
     let text_card = build_text_card(
         &weak, defaults, &baseline, t, mode, stacked, palette, stops, window, app,
@@ -117,6 +111,12 @@ pub(super) fn edgeless_section(
     );
     let mindmap_card = build_mindmap_card(
         &weak, defaults, &baseline, t, stacked, palette, stops, window, app,
+    );
+    let shapes_card = build_shapes_card(
+        &weak, defaults, &baseline, t, mode, stacked, palette, stops, window, app,
+    );
+    let connector_card = build_connector_card(
+        &weak, defaults, &baseline, t, mode, stacked, palette, stops, window, app,
     );
 
     div().child(
@@ -151,7 +151,9 @@ pub(super) fn edgeless_section(
             .child(text_card)
             .child(frame_card)
             .child(pen_card)
-            .child(mindmap_card),
+            .child(mindmap_card)
+            .child(shapes_card)
+            .child(connector_card),
     )
 }
 
@@ -164,6 +166,7 @@ fn build_note_card(
     mode: ThemeMode,
     stacked: bool,
     palette: DesktopPalette,
+    anchor: CardFocusAnchor,
     stops: &mut FocusStops,
     window: &mut Window,
     app: &mut App,
@@ -173,6 +176,7 @@ fn build_note_card(
         "desktop.settings.editor.edgeless_note.reset",
         t.reset,
         defaults.note != baseline.note,
+        anchor.clone(),
         palette,
         stops,
         window,
@@ -214,6 +218,7 @@ fn build_note_card(
                 mode,
                 palette,
                 weak,
+                Some(&anchor),
                 stops,
                 window,
                 app,
@@ -231,6 +236,7 @@ fn build_note_card(
                 false,
                 palette,
                 weak,
+                None,
                 stops,
                 window,
                 app,
@@ -248,6 +254,7 @@ fn build_note_card(
                 false,
                 palette,
                 weak,
+                None,
                 stops,
                 window,
                 app,
@@ -265,6 +272,7 @@ fn build_note_card(
                 false,
                 palette,
                 weak,
+                None,
                 stops,
                 window,
                 app,
@@ -290,7 +298,8 @@ fn build_note_card(
             palette,
         ),
     ];
-    group_card(t.note_title, reset_btn, rows, palette)
+    let preview = note_preview(&defaults.note, t, mode, palette);
+    group_card(t.note_title, reset_btn, preview, rows, palette)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -306,11 +315,13 @@ fn build_text_card(
     window: &mut Window,
     app: &mut App,
 ) -> Div {
+    let anchor = CardFocusAnchor::default();
     let reset_shell = weak.clone();
     let reset_btn = reset_button(
         "desktop.settings.editor.edgeless_text.reset",
         t.reset,
         defaults.edgeless_text != baseline.edgeless_text,
+        anchor.clone(),
         palette,
         stops,
         window,
@@ -322,22 +333,9 @@ fn build_text_card(
             });
         },
     );
-    let style_opts = [
-        ("normal", t.style_normal, FontStyle::Normal),
-        ("italic", t.style_italic, FontStyle::Italic),
-    ];
-    let weight_opts = [
-        ("300", t.weights[0], EdgelessFontWeight::Light),
-        ("400", t.weights[1], EdgelessFontWeight::Regular),
-        ("500", t.weights[2], EdgelessFontWeight::Medium),
-        ("600", t.weights[3], EdgelessFontWeight::SemiBold),
-        ("700", t.weights[4], EdgelessFontWeight::Bold),
-    ];
-    let align_opts = [
-        ("left", t.align_left, TextAlign::Left),
-        ("center", t.align_center, TextAlign::Center),
-        ("right", t.align_right, TextAlign::Right),
-    ];
+    let style_opts = font_style_opts(t);
+    let weight_opts = font_weight_opts(t);
+    let align_opts = text_align_opts(t);
     let et = &defaults.edgeless_text;
     let rows = vec![
         setting_row_line(
@@ -349,6 +347,7 @@ fn build_text_card(
                 mode,
                 palette,
                 weak,
+                Some(&anchor),
                 stops,
                 window,
                 app,
@@ -366,6 +365,7 @@ fn build_text_card(
                 false,
                 palette,
                 weak,
+                None,
                 stops,
                 window,
                 app,
@@ -383,6 +383,7 @@ fn build_text_card(
                 false,
                 palette,
                 weak,
+                None,
                 stops,
                 window,
                 app,
@@ -400,6 +401,7 @@ fn build_text_card(
                 false,
                 palette,
                 weak,
+                None,
                 stops,
                 window,
                 app,
@@ -417,6 +419,7 @@ fn build_text_card(
                 false,
                 palette,
                 weak,
+                None,
                 stops,
                 window,
                 app,
@@ -426,7 +429,8 @@ fn build_text_card(
             palette,
         ),
     ];
-    group_card(t.text_title, reset_btn, rows, palette)
+    let preview = text_preview(et, t, mode, palette);
+    group_card(t.text_title, reset_btn, preview, rows, palette)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -442,11 +446,13 @@ fn build_frame_card(
     window: &mut Window,
     app: &mut App,
 ) -> Div {
+    let anchor = CardFocusAnchor::default();
     let reset_shell = weak.clone();
     let reset_btn = reset_button(
         "desktop.settings.editor.edgeless_frame.reset",
         t.reset,
         defaults.frame != baseline.frame,
+        anchor.clone(),
         palette,
         stops,
         window,
@@ -466,6 +472,7 @@ fn build_frame_card(
             mode,
             palette,
             weak,
+            Some(&anchor),
             stops,
             window,
             app,
@@ -474,7 +481,8 @@ fn build_frame_card(
         stacked,
         palette,
     )];
-    group_card(t.frame_title, reset_btn, rows, palette)
+    let preview = frame_preview(&defaults.frame, t, mode, palette);
+    group_card(t.frame_title, reset_btn, preview, rows, palette)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -490,11 +498,13 @@ fn build_pen_card(
     window: &mut Window,
     app: &mut App,
 ) -> Div {
+    let anchor = CardFocusAnchor::default();
     let reset_shell = weak.clone();
     let reset_btn = reset_button(
         "desktop.settings.editor.edgeless_pen.reset",
         t.reset,
         defaults.brush != baseline.brush,
+        anchor.clone(),
         palette,
         stops,
         window,
@@ -515,6 +525,7 @@ fn build_pen_card(
                 mode,
                 palette,
                 weak,
+                Some(&anchor),
                 stops,
                 window,
                 app,
@@ -544,7 +555,8 @@ fn build_pen_card(
             palette,
         ),
     ];
-    group_card(t.pen_title, reset_btn, rows, palette)
+    let preview = pen_preview(&defaults.brush, mode, palette);
+    group_card(t.pen_title, reset_btn, preview, rows, palette)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -559,11 +571,13 @@ fn build_mindmap_card(
     window: &mut Window,
     app: &mut App,
 ) -> Div {
+    let anchor = CardFocusAnchor::default();
     let reset_shell = weak.clone();
     let reset_btn = reset_button(
         "desktop.settings.editor.edgeless_mindmap.reset",
         t.reset,
         defaults.mindmap != baseline.mindmap,
+        anchor.clone(),
         palette,
         stops,
         window,
@@ -595,6 +609,7 @@ fn build_mindmap_card(
                 false,
                 palette,
                 weak,
+                Some(&anchor),
                 stops,
                 window,
                 app,
@@ -612,6 +627,7 @@ fn build_mindmap_card(
                 false,
                 palette,
                 weak,
+                None,
                 stops,
                 window,
                 app,
@@ -621,5 +637,6 @@ fn build_mindmap_card(
             palette,
         ),
     ];
-    group_card(t.mindmap_title, reset_btn, rows, palette)
+    let preview = mindmap_preview(&defaults.mindmap, palette);
+    group_card(t.mindmap_title, reset_btn, preview, rows, palette)
 }
