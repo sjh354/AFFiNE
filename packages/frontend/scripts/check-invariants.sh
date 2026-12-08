@@ -800,7 +800,7 @@ print("Rust module structure & LOC checks passed.")
 PY
 
 echo "==> Checking packages/ui/ui SLOC ceiling"
-UI_SLOC_CEILING=74289
+UI_SLOC_CEILING=74000
 read -r UI_RAW_LOC UI_SLOC < <(UI_DIR="$UI_DIR" python3 - <<'PY'
 import os
 from pathlib import Path
