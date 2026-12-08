@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use affine_client::remote::PublicDocViewMode;
 use ui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, div, px,
+    StatefulInteractiveElement, Styled, StyledImage, div, px,
 };
 
 use crate::{
@@ -18,7 +18,8 @@ use crate::{
     },
 };
 
-const READER_ID: &str = "desktop.public_reader.root";
+const READER_ID: &str = "public-reader-root";
+const READER_SNAPSHOT_ID: &str = "desktop.public_reader.root";
 
 pub(crate) fn render_public_doc_reader(
     shell: &DesktopShellView,
@@ -37,8 +38,11 @@ pub(crate) fn render_public_doc_reader(
         .unwrap_or_default();
 
     let topbar = div()
-        .id("desktop.public_reader.topbar")
-        .snapshot("desktop.public_reader.topbar", Some(READER_ID))
+        .id("public-reader-topbar")
+        .snapshot(
+            ui::snap_id!("desktop.public_reader.topbar"),
+            Some(READER_SNAPSHOT_ID),
+        )
         .h(px(48.0))
         .w_full()
         .flex_shrink(0.0)
@@ -56,7 +60,8 @@ pub(crate) fn render_public_doc_reader(
                 .items_center()
                 .gap(px(10.0))
                 .child(
-                    action_button("desktop.public_reader.back", "Back", palette, false, false)
+                    action_button("public-reader-back", "Back", palette, false, false)
+                        .snapshot(ui::snap_id!("desktop.public_reader.back"), None)
                         .on_click(cx.listener(|shell, _, _, cx| shell.close_public_doc(cx))),
                 )
                 .child(
@@ -82,8 +87,11 @@ pub(crate) fn render_public_doc_reader(
     let body = match &shell.public_reader.view {
         PublicReaderView::Closed => return None,
         PublicReaderView::Loading => div()
-            .id("desktop.public_reader.loading")
-            .snapshot("desktop.public_reader.loading", Some(READER_ID))
+            .id("public-reader-loading")
+            .snapshot(
+                ui::snap_id!("desktop.public_reader.loading"),
+                Some(READER_SNAPSHOT_ID),
+            )
             .flex_1()
             .w_full()
             .flex()
@@ -97,8 +105,11 @@ pub(crate) fn render_public_doc_reader(
             not_public,
             message,
         } => div()
-            .id("desktop.public_reader.unavailable")
-            .snapshot("desktop.public_reader.unavailable", Some(READER_ID))
+            .id("public-reader-unavailable")
+            .snapshot(
+                ui::snap_id!("desktop.public_reader.unavailable"),
+                Some(READER_SNAPSHOT_ID),
+            )
             .snapshot_text(message.clone())
             .flex_1()
             .w_full()
@@ -136,12 +147,13 @@ pub(crate) fn render_public_doc_reader(
                     )
                     .child(
                         action_button(
-                            "desktop.public_reader.unavailable_back",
+                            "public-reader-unavailable-back",
                             "Back",
                             palette,
                             true,
                             false,
                         )
+                        .snapshot(ui::snap_id!("desktop.public_reader.unavailable_back"), None)
                         .on_click(cx.listener(|shell, _, _, cx| shell.close_public_doc(cx))),
                     ),
             )
@@ -166,8 +178,11 @@ pub(crate) fn render_public_doc_reader(
                     .gap(px(12.0))
                     .child(
                         div()
-                            .id("desktop.public_reader.title")
-                            .snapshot("desktop.public_reader.title", Some(READER_ID))
+                            .id("public-reader-title")
+                            .snapshot(
+                                ui::snap_id!("desktop.public_reader.title"),
+                                Some(READER_SNAPSHOT_ID),
+                            )
                             .snapshot_text(doc.title.clone())
                             .text_size(px(28.0))
                             .font_weight(FontWeight::BOLD)
@@ -208,8 +223,11 @@ pub(crate) fn render_public_doc_reader(
                 let range_label = format!("Showing {}-{} of {total} sections", start + 1, end);
                 content = content.child(
                     div()
-                        .id("desktop.public_reader.pagination")
-                        .snapshot("desktop.public_reader.pagination", Some(READER_ID))
+                        .id("public-reader-pagination")
+                        .snapshot(
+                            ui::snap_id!("desktop.public_reader.pagination"),
+                            Some(READER_SNAPSHOT_ID),
+                        )
                         .snapshot_text(range_label.clone())
                         .pt(px(12.0))
                         .border_t_1()
@@ -231,11 +249,15 @@ pub(crate) fn render_public_doc_reader(
                                 .gap(px(8.0))
                                 .child(
                                     action_button(
-                                        "desktop.public_reader.prev_section",
+                                        "public-reader-prev-section",
                                         "Previous section",
                                         palette,
                                         false,
                                         !has_prev,
+                                    )
+                                    .snapshot(
+                                        ui::snap_id!("desktop.public_reader.prev_section"),
+                                        None,
                                     )
                                     .on_click(cx.listener(
                                         |shell, _, _, cx| shell.public_reader_prev_section(cx),
@@ -243,11 +265,15 @@ pub(crate) fn render_public_doc_reader(
                                 )
                                 .child(
                                     action_button(
-                                        "desktop.public_reader.next_section",
+                                        "public-reader-next-section",
                                         "Next section",
                                         palette,
                                         true,
                                         !has_next,
+                                    )
+                                    .snapshot(
+                                        ui::snap_id!("desktop.public_reader.next_section"),
+                                        None,
                                     )
                                     .on_click(cx.listener(
                                         |shell, _, _, cx| shell.public_reader_next_section(cx),
@@ -274,7 +300,10 @@ pub(crate) fn render_public_doc_reader(
     Some(
         div()
             .id(READER_ID)
-            .snapshot(READER_ID, Some("desktop.shell.root"))
+            .snapshot(
+                ui::snap_id!("{READER_SNAPSHOT_ID}"),
+                Some("desktop.shell.root"),
+            )
             .absolute()
             .inset_0()
             .occlude()
@@ -296,12 +325,10 @@ fn render_public_paragraph(
 ) -> AnyElement {
     let Some(source_id) = para.image_source_id.as_deref() else {
         return div()
-            .id(SharedString::from(format!(
-                "desktop.public_reader.para.{global_idx}"
-            )))
+            .id(("public-reader-para", global_idx))
             .snapshot(
                 ui::snap_id!("desktop.public_reader.para.{global_idx}"),
-                Some(READER_ID),
+                Some(READER_SNAPSHOT_ID),
             )
             .snapshot_text(para.text.clone())
             .text_size(px(15.0))
@@ -317,12 +344,10 @@ fn render_public_paragraph(
         para.text.clone()
     };
     let mut card = div()
-        .id(SharedString::from(format!(
-            "desktop.public_reader.para.{global_idx}"
-        )))
+        .id(("public-reader-para", global_idx))
         .snapshot(
             ui::snap_id!("desktop.public_reader.para.{global_idx}"),
-            Some(READER_ID),
+            Some(READER_SNAPSHOT_ID),
         )
         .snapshot_text(a11y_label)
         .p(px(12.0))

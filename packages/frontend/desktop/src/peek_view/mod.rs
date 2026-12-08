@@ -686,24 +686,29 @@ impl RenderOnce for PeekModal {
         div()
             .absolute()
             .inset_0()
-            .child(backdrop(
-                "desktop.peek.backdrop",
-                palette,
-                move |_, _, app| {
+            .child(
+                backdrop("peek-backdrop", palette, move |_, _, app| {
                     shell.update(app, |shell, cx| {
                         shell.sync_editors(cx);
                         shell.state.apply_peek_action(PeekAction::Close);
                         cx.notify();
                     });
-                },
-            ))
+                })
+                .snapshot(
+                    ui::snap_id!("desktop.peek.backdrop"),
+                    Some("desktop.shell.root"),
+                ),
+            )
             .child(
                 div()
                     .absolute()
                     .left(px(layout.card_left))
                     .top(px(layout.card_top))
-                    .id("desktop.peek.modal")
-                    .snapshot("desktop.peek.modal", Some("desktop.shell.root"))
+                    .id("peek-modal")
+                    .snapshot(
+                        ui::snap_id!("desktop.peek.modal"),
+                        Some("desktop.shell.root"),
+                    )
                     .w(px(layout.card_width))
                     .h(px(layout.card_height))
                     .occlude()
@@ -711,8 +716,11 @@ impl RenderOnce for PeekModal {
                     .rounded(px(12.0))
                     .child(
                         div()
-                            .id("desktop.peek.card")
-                            .snapshot("desktop.peek.card", Some("desktop.peek.modal"))
+                            .id("peek-card")
+                            .snapshot(
+                                ui::snap_id!("desktop.peek.card"),
+                                Some("desktop.peek.modal"),
+                            )
                             .rounded(px(12.0))
                             .overflow_hidden()
                             .bg(crate::rgba_to_hsla(tokens.background_overlay_panel))

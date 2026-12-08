@@ -97,16 +97,18 @@ fn render_strip(
             .child(sidebar_switch("desktop.sidebar.collapse", palette, cx).track_focus(&focus));
         previous = Some(focus);
     }
-    for (back, id, icon, disabled) in [
+    for (back, id, snap, icon, disabled) in [
         (
             true,
-            "desktop.topbar.nav_back",
+            "topbar-nav-back",
+            ui::snap_id!("desktop.topbar.nav_back"),
             CHEVRON_LEFT_SVG,
             !active.can_go_back(),
         ),
         (
             false,
-            "desktop.topbar.nav_forward",
+            "topbar-nav-forward",
+            ui::snap_id!("desktop.topbar.nav_forward"),
             CHEVRON_RIGHT_SVG,
             !active.can_go_forward(),
         ),
@@ -134,7 +136,8 @@ fn render_strip(
                     cx.notify();
                 }
             }),
-        );
+        )
+        .snapshot(snap, Some("desktop.workbench.topbar"));
         strip = strip.child(if disabled {
             button
         } else {

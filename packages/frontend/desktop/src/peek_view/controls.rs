@@ -34,7 +34,11 @@ pub(super) fn render_controls(
     window: &mut Window,
     app: &mut App,
 ) -> Div {
-    let mut make = |id: &'static str, label: &'static str, icon: &'static [u8], action| {
+    let mut make = |id: &'static str,
+                    snapshot: ui::SnapshotId,
+                    label: &'static str,
+                    icon: &'static [u8],
+                    action| {
         let anchor = window.use_keyed_state(
             (ui::ElementId::from("peek-control-anchor"), id),
             app,
@@ -43,6 +47,7 @@ pub(super) fn render_controls(
         control(
             shell,
             id,
+            snapshot,
             icon,
             action,
             palette,
@@ -55,39 +60,45 @@ pub(super) fn render_controls(
         )
     };
     let close = make(
-        "desktop.peek.close",
+        "peek-close",
+        ui::snap_id!("desktop.peek.close"),
         "Close",
         CLOSE_ICON_SVG,
         ControlAction::Peek(PeekAction::Close),
     );
     let expand = make(
-        "desktop.peek.open_current",
+        "peek-open-current",
+        ui::snap_id!("desktop.peek.open_current"),
         "Expand to full page",
         ui_tokens::icons::EXPAND_FULL.svg.as_bytes(),
         ControlAction::Peek(PeekAction::OpenInCurrentPane),
     );
     let new_tab = make(
-        "desktop.peek.open_new_tab",
+        "peek-open-new-tab",
+        ui::snap_id!("desktop.peek.open_new_tab"),
         "Open in new tab",
         ui_tokens::icons::OPEN_IN_NEW.svg.as_bytes(),
         ControlAction::Peek(PeekAction::OpenInNewTab),
     );
     let split = (!layout.compact).then(|| {
         make(
-            "desktop.peek.open_split",
+            "peek-open-split",
+            ui::snap_id!("desktop.peek.open_split"),
             "Open in split view",
             SPLIT_ICON_SVG,
             ControlAction::Peek(PeekAction::OpenInSplitView),
         )
     });
     let copy_link = make(
-        "desktop.peek.copy_link",
+        "peek-copy-link",
+        ui::snap_id!("desktop.peek.copy_link"),
         "Copy link",
         ui_tokens::icons::LINK.svg.as_bytes(),
         ControlAction::CopyLink,
     );
     let open_info = make(
-        "desktop.peek.open_info",
+        "peek-open-info",
+        ui::snap_id!("desktop.peek.open_info"),
         "Open doc info",
         INFO_ICON_SVG,
         ControlAction::OpenInfo,
@@ -140,6 +151,7 @@ pub(super) fn render_controls(
 fn control(
     shell: &Entity<DesktopShellView>,
     id: &'static str,
+    snapshot: ui::SnapshotId,
     icon: &'static [u8],
     action: ControlAction,
     palette: DesktopPalette,
@@ -151,7 +163,7 @@ fn control(
     let anchor = tooltip.anchor.clone();
     let mut button = div()
         .id(id)
-        .snapshot(id, Some("desktop.peek.modal"))
+        .snapshot(snapshot, Some("desktop.peek.modal"))
         .relative()
         .w(px(CONTROL_SIZE))
         .h(px(CONTROL_SIZE))
@@ -279,7 +291,10 @@ impl ui::Render for ControlTooltip {
             .offset(point(px(0.0), px(-TOOLTIP_GAP)))
             .child(
                 tooltip_bubble(self.label, self.theme)
-                    .snapshot("desktop.peek.control.tooltip", Some("desktop.peek.modal"))
+                    .snapshot(
+                        ui::snap_id!("desktop.peek.control.tooltip"),
+                        Some("desktop.peek.modal"),
+                    )
                     .snapshot_text(self.label),
             )
     }

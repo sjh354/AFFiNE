@@ -106,8 +106,14 @@ pub(in crate::workbench) fn render_detail_header(
         .border_b(px(0.5))
         .border_color(palette.border);
     if show_sidebar_switch {
-        header = header
-            .child(sidebar_switch("desktop.topbar.sidebar_toggle", palette, cx).w(px(icon_width)));
+        header = header.child(
+            sidebar_switch("topbar-sidebar-toggle", palette, cx)
+                .snapshot(
+                    ui::snap_id!("desktop.topbar.sidebar_toggle"),
+                    Some("desktop.workbench.topbar"),
+                )
+                .w(px(icon_width)),
+        );
     }
     let pane_id = pane.id;
     let split_indicator = split_visible.then(|| {

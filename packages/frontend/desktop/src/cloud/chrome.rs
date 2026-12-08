@@ -143,6 +143,6 @@ fn avatar(user: &Collaborator, palette: DesktopPalette) -> ui::Div {
         .justify_center()
         .text_size(px(10.0))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(ui::rgb(0xffffff))
+        .text_color(ui::white())
         .child(letter)
 }

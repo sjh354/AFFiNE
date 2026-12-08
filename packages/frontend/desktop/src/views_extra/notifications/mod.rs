@@ -11,7 +11,8 @@ use crate::{
     i18n::{CommentsNotificationsStrings, comments_notifications},
 };
 
-const ROOT: &str = "desktop.notifications";
+const ROOT: &str = "notifications";
+const SNAPSHOT_ROOT: &str = "desktop.notifications";
 
 pub(crate) fn trigger(
     shell: &DesktopShellView,
@@ -25,34 +26,29 @@ pub(crate) fn trigger(
     let unread = inbox.unread();
     let t = comments_notifications(&shell.state.display_language);
     Some(
-        button(
-            "desktop.notifications.trigger",
-            t.notifications,
-            palette,
-            true,
-        )
-        .gap(px(6.0))
-        .snapshot(
-            ui::snap_id!("desktop.notifications.trigger"),
-            Some("desktop.workbench"),
-        )
-        .when(unread > 0 || inbox.may_have_more_unread(), |trigger| {
-            trigger.child(
-                div()
-                    .px(px(5.0))
-                    .rounded(px(8.0))
-                    .text_size(px(11.0))
-                    .text_color(palette.text_primary)
-                    .bg(palette.bg_active)
-                    .child(match (unread, inbox.may_have_more_unread()) {
-                        (0, true) => "•".into(),
-                        (count, true) => format!("{count}+"),
-                        (count, false) => count.to_string(),
-                    }),
+        button("notifications-trigger", t.notifications, palette, true)
+            .gap(px(6.0))
+            .snapshot(
+                ui::snap_id!("desktop.notifications.trigger"),
+                Some("desktop.workbench"),
             )
-        })
-        .on_click(cx.listener(|shell, _, _, cx| shell.toggle_notifications(cx)))
-        .into_any_element(),
+            .when(unread > 0 || inbox.may_have_more_unread(), |trigger| {
+                trigger.child(
+                    div()
+                        .px(px(5.0))
+                        .rounded(px(8.0))
+                        .text_size(px(11.0))
+                        .text_color(palette.text_primary)
+                        .bg(palette.bg_active)
+                        .child(match (unread, inbox.may_have_more_unread()) {
+                            (0, true) => "•".into(),
+                            (count, true) => format!("{count}+"),
+                            (count, false) => count.to_string(),
+                        }),
+                )
+            })
+            .on_click(cx.listener(|shell, _, _, cx| shell.toggle_notifications(cx)))
+            .into_any_element(),
     )
 }
 
@@ -95,7 +91,7 @@ pub(crate) fn popup(
     if inbox.has_more() || (inbox.error.is_some() && inbox.entries.is_empty()) {
         rows = rows.child(
             button(
-                "desktop.notifications.more",
+                "notifications-more",
                 if inbox.error.is_some() && inbox.entries.is_empty() {
                     t.retry
                 } else {
@@ -116,7 +112,7 @@ pub(crate) fn popup(
                 div()
                     .absolute()
                     .inset_0()
-                    .id("desktop.notifications.dismiss")
+                    .id("notifications-dismiss")
                     .on_click(cx.listener(|shell, _, _, cx| {
                         shell.cloud.notifications.visible = false;
                         cx.notify();
@@ -125,7 +121,7 @@ pub(crate) fn popup(
             .child(
                 div()
                     .id(ROOT)
-                    .snapshot(ui::snap_id!("{ROOT}"), Some("desktop.shell.root"))
+                    .snapshot(ui::snap_id!("{SNAPSHOT_ROOT}"), Some("desktop.shell.root"))
                     .block_mouse_except_scroll()
                     .absolute()
                     .left(px(left))
@@ -158,14 +154,14 @@ pub(crate) fn popup(
                             )
                             .child(
                                 button(
-                                    "desktop.notifications.read_all",
+                                    "notifications-read-all",
                                     t.mark_all_as_read,
                                     palette,
                                     can_mark_all,
                                 )
                                 .snapshot(
                                     ui::snap_id!("desktop.notifications.read_all"),
-                                    Some(ROOT),
+                                    Some(SNAPSHOT_ROOT),
                                 )
                                 .when(can_mark_all, |button| {
                                     button.on_click(cx.listener(|shell, _, _, cx| {
@@ -175,7 +171,7 @@ pub(crate) fn popup(
                                 }),
                             ),
                     )
-                    .child(vertical_scroll("desktop.notifications.scroll", rows)),
+                    .child(vertical_scroll("notifications-scroll", rows)),
             )
             .into_any_element(),
     )
@@ -206,10 +202,10 @@ fn row(
         })
         .unwrap_or_default();
     div()
-        .id(("desktop.notifications.entry", entry_key))
+        .id(("notifications-entry", entry_key))
         .snapshot(
             ui::snap_id!("desktop.notifications.entry.{}", entry.id),
-            Some(ROOT),
+            Some(SNAPSHOT_ROOT),
         )
         .w_full()
         .flex()
@@ -242,7 +238,7 @@ fn row(
         .when(!entry.read, |row| {
             row.child(
                 button(
-                    ("desktop.notifications.read", entry_key),
+                    ("notifications-read", entry_key),
                     t.mark_as_read,
                     palette,
                     !busy,
@@ -264,17 +260,17 @@ mod tests {
     #[test]
     fn notification_interactive_element_ids_are_static_or_tuple_and_unique() {
         let mut ids: Vec<ElementId> = vec![
-            ElementId::from("desktop.notifications.trigger"),
-            ElementId::from("desktop.notifications.more"),
-            ElementId::from("desktop.notifications.dismiss"),
-            ElementId::from("desktop.notifications"),
-            ElementId::from("desktop.notifications.read_all"),
-            ElementId::from("desktop.notifications.scroll"),
+            ElementId::from("notifications-trigger"),
+            ElementId::from("notifications-more"),
+            ElementId::from("notifications-dismiss"),
+            ElementId::from("notifications"),
+            ElementId::from("notifications-read-all"),
+            ElementId::from("notifications-scroll"),
         ];
         for entry_id in ["n1", "n2", "mention", "comment"] {
             let key = ui::hash(&entry_id);
-            ids.push(ElementId::from(("desktop.notifications.entry", key)));
-            ids.push(ElementId::from(("desktop.notifications.read", key)));
+            ids.push(ElementId::from(("notifications-entry", key)));
+            ids.push(ElementId::from(("notifications-read", key)));
         }
         let unique: HashSet<_> = ids.iter().cloned().collect();
         assert_eq!(unique.len(), ids.len());

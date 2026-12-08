@@ -12,7 +12,8 @@ use crate::{
     workbench::backdrop,
 };
 
-const MODAL_ID: &str = "desktop.invite.modal";
+const MODAL_ID: &str = "invite-modal";
+const MODAL_SNAPSHOT_ID: &str = "desktop.invite.modal";
 
 pub(crate) fn render_invite_modal(
     shell: &DesktopShellView,
@@ -32,8 +33,11 @@ pub(crate) fn render_invite_modal(
     let card_w = (width - 32.0).clamp(0.0, 440.0);
 
     let close = div()
-        .id("desktop.invite.close")
-        .snapshot("desktop.invite.close", Some(MODAL_ID))
+        .id("invite-close")
+        .snapshot(
+            ui::snap_id!("desktop.invite.close"),
+            Some(MODAL_SNAPSHOT_ID),
+        )
         .snapshot_text("Close")
         .size(px(30.0))
         .rounded(px(15.0))
@@ -70,8 +74,11 @@ pub(crate) fn render_invite_modal(
         body = body
             .child(
                 div()
-                    .id("desktop.invite.signed_out_card")
-                    .snapshot("desktop.invite.signed_out_card", Some(MODAL_ID))
+                    .id("invite-signed-out-card")
+                    .snapshot(
+                        ui::snap_id!("desktop.invite.signed_out_card"),
+                        Some(MODAL_SNAPSHOT_ID),
+                    )
                     .snapshot_text(format!("A workspace on {host}"))
                     .p(px(14.0))
                     .rounded(px(8.0))
@@ -97,19 +104,23 @@ pub(crate) fn render_invite_modal(
             )
             .child(
                 action_button(
-                    "desktop.invite.sign_in",
+                    "invite-sign-in",
                     "Sign in to accept",
                     palette,
                     true,
                     shell.cloud.busy,
                 )
+                .snapshot(ui::snap_id!("desktop.invite.sign_in"), None)
                 .on_click(cx.listener(|shell, _, _, cx| shell.start_sign_in_for_invite(cx))),
             );
     } else if invite.show_loading() {
         body = body.child(
             div()
-                .id("desktop.invite.loading")
-                .snapshot("desktop.invite.loading", Some(MODAL_ID))
+                .id("invite-loading")
+                .snapshot(
+                    ui::snap_id!("desktop.invite.loading"),
+                    Some(MODAL_SNAPSHOT_ID),
+                )
                 .snapshot_text("Loading...")
                 .py(px(16.0))
                 .text_size(px(13.0))
@@ -160,8 +171,11 @@ pub(crate) fn render_invite_modal(
         body = body
             .child(
                 div()
-                    .id("desktop.invite.outcome")
-                    .snapshot("desktop.invite.outcome", Some(MODAL_ID))
+                    .id("invite-outcome")
+                    .snapshot(
+                        ui::snap_id!("desktop.invite.outcome"),
+                        Some(MODAL_SNAPSHOT_ID),
+                    )
                     .snapshot_text(msg.clone())
                     .p(px(14.0))
                     .rounded(px(8.0))
@@ -177,7 +191,8 @@ pub(crate) fn render_invite_modal(
                     .child(msg),
             )
             .child(
-                action_button("desktop.invite.done", "Close", palette, true, false)
+                action_button("invite-done", "Close", palette, true, false)
+                    .snapshot(ui::snap_id!("desktop.invite.done"), None)
                     .on_click(cx.listener(|shell, _, _, cx| shell.close_invite_modal(cx))),
             );
     } else if let Some(preview) = &invite.preview {
@@ -202,8 +217,11 @@ pub(crate) fn render_invite_modal(
             .map(|email| format!("For {email}"));
 
         let mut card = div()
-            .id("desktop.invite.preview")
-            .snapshot("desktop.invite.preview", Some(MODAL_ID))
+            .id("invite-preview")
+            .snapshot(
+                ui::snap_id!("desktop.invite.preview"),
+                Some(MODAL_SNAPSHOT_ID),
+            )
             .snapshot_text(ws_name.clone())
             .p(px(14.0))
             .rounded(px(8.0))
@@ -249,7 +267,7 @@ pub(crate) fn render_invite_modal(
                 .gap(px(8.0))
                 .child(
                     action_button(
-                        "desktop.invite.accept",
+                        "invite-accept",
                         if invite.accepting {
                             "Accepting..."
                         } else {
@@ -259,18 +277,14 @@ pub(crate) fn render_invite_modal(
                         true,
                         invite.is_busy(),
                     )
+                    .snapshot(ui::snap_id!("desktop.invite.accept"), None)
                     .flex_1()
                     .on_click(cx.listener(|shell, _, _, cx| shell.accept_current_invite(cx))),
                 )
                 .child(
-                    action_button(
-                        "desktop.invite.cancel",
-                        "Cancel",
-                        palette,
-                        false,
-                        invite.is_busy(),
-                    )
-                    .on_click(cx.listener(|shell, _, _, cx| shell.close_invite_modal(cx))),
+                    action_button("invite-cancel", "Cancel", palette, false, invite.is_busy())
+                        .snapshot(ui::snap_id!("desktop.invite.cancel"), None)
+                        .on_click(cx.listener(|shell, _, _, cx| shell.close_invite_modal(cx))),
                 ),
         );
     }
@@ -278,8 +292,11 @@ pub(crate) fn render_invite_modal(
     if let Some(err) = &invite.error {
         body = body.child(
             div()
-                .id("desktop.invite.error")
-                .snapshot("desktop.invite.error", Some(MODAL_ID))
+                .id("invite-error")
+                .snapshot(
+                    ui::snap_id!("desktop.invite.error"),
+                    Some(MODAL_SNAPSHOT_ID),
+                )
                 .snapshot_text(err.clone())
                 .text_size(px(12.0))
                 .text_color(palette.danger)
@@ -289,7 +306,10 @@ pub(crate) fn render_invite_modal(
 
     let mut panel = div()
         .id(MODAL_ID)
-        .snapshot(MODAL_ID, Some("desktop.shell.root"))
+        .snapshot(
+            ui::snap_id!("{MODAL_SNAPSHOT_ID}"),
+            Some("desktop.shell.root"),
+        )
         .occlude()
         .w(px(card_w))
         .p(px(20.0))
@@ -315,11 +335,17 @@ pub(crate) fn render_invite_modal(
             .flex()
             .items_center()
             .justify_center()
-            .child(backdrop(
-                "desktop.invite.backdrop",
-                palette,
-                cx.listener(|shell, _, _, cx| shell.close_invite_modal(cx)),
-            ))
+            .child(
+                backdrop(
+                    "invite-backdrop",
+                    palette,
+                    cx.listener(|shell, _, _, cx| shell.close_invite_modal(cx)),
+                )
+                .snapshot(
+                    ui::snap_id!("desktop.invite.backdrop"),
+                    Some("desktop.shell.root"),
+                ),
+            )
             .child(panel)
             .into_any_element(),
     )

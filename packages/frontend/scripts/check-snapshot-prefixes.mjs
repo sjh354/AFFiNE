@@ -283,6 +283,14 @@ export const ZERO_IN_PRODUCTION = Object.freeze([
   'desktop.shell.root',
   'overlay.page_find',
   'page.find.',
+  'desktop.anchored_panel',
+  'desktop.dnd.',
+  'desktop.history.',
+  'desktop.invite.',
+  'desktop.notifications.',
+  'desktop.peek.',
+  'desktop.public_reader.',
+  'desktop.qs.block.',
 ]);
 
 const WASM_MAGIC = new Uint8Array([0x00, 0x61, 0x73, 0x6d]);

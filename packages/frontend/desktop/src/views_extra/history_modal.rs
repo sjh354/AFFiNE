@@ -5,7 +5,7 @@ use blocksuite_playground_doc::read::{BlockContent, BlockNode, PageSnapshot};
 use ui::prelude::FluentBuilder as _;
 use ui::{
     AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, px, svg,
+    StatefulInteractiveElement, Styled, div, px, svg,
 };
 
 use crate::{
@@ -14,7 +14,8 @@ use crate::{
     workbench::backdrop,
 };
 
-const MODAL_ID: &str = "desktop.history.modal";
+const MODAL_ID: &str = "history-modal";
+const MODAL_SNAPSHOT_ID: &str = "desktop.history.modal";
 const MAX_PREVIEW_BLOCKS: usize = 200;
 const MAX_DIFF_BLOCKS: usize = 100;
 const MAX_DIFF_LINES: usize = 200;
@@ -33,8 +34,11 @@ pub(crate) fn render_history_modal(
     let restoring = history.restoring;
 
     let close = div()
-        .id("desktop.history.close")
-        .snapshot("desktop.history.close", Some(MODAL_ID))
+        .id("history-close")
+        .snapshot(
+            ui::snap_id!("desktop.history.close"),
+            Some(MODAL_SNAPSHOT_ID),
+        )
         .snapshot_text("Close")
         .size(px(30.0))
         .rounded(px(15.0))
@@ -111,8 +115,11 @@ pub(crate) fn render_history_modal(
                 .unwrap_or("Collaborator")
                 .to_owned();
             let row = div()
-                .id(SharedString::from(format!("desktop.history.entry.{idx}")))
-                .snapshot(ui::snap_id!("desktop.history.entry.{idx}"), Some(MODAL_ID))
+                .id(("history-entry", idx))
+                .snapshot(
+                    ui::snap_id!("desktop.history.entry.{idx}"),
+                    Some(MODAL_SNAPSHOT_ID),
+                )
                 .snapshot_text(format!("{time_label}\n{editor}"))
                 .w_full()
                 .px(px(10.0))
@@ -160,7 +167,7 @@ pub(crate) fn render_history_modal(
     if history.has_more {
         timeline_items = timeline_items.child(
             action_button(
-                "desktop.history.load_more",
+                "history-load-more",
                 if history.loading_list {
                     "Loading..."
                 } else {
@@ -170,12 +177,16 @@ pub(crate) fn render_history_modal(
                 false,
                 busy,
             )
+            .snapshot(ui::snap_id!("desktop.history.load_more"), None)
             .on_click(cx.listener(|shell, _, _, cx| shell.load_more_doc_history(cx))),
         );
     }
     let mut timeline = div()
-        .id("desktop.history.timeline")
-        .snapshot("desktop.history.timeline", Some(MODAL_ID))
+        .id("history-timeline")
+        .snapshot(
+            ui::snap_id!("desktop.history.timeline"),
+            Some(MODAL_SNAPSHOT_ID),
+        )
         .w(px(252.0))
         .h_full()
         .flex_shrink(0.0)
@@ -204,24 +215,26 @@ pub(crate) fn render_history_modal(
                 .gap(px(6.0))
                 .child(
                     action_button(
-                        "desktop.history.tab.preview",
+                        "history-tab-preview",
                         "Preview",
                         palette,
                         history.tab == HistoryTab::Preview,
                         false,
                     )
+                    .snapshot(ui::snap_id!("desktop.history.tab.preview"), None)
                     .on_click(cx.listener(|shell, _, _, cx| {
                         shell.set_history_tab(HistoryTab::Preview, cx);
                     })),
                 )
                 .child(
                     action_button(
-                        "desktop.history.tab.changes",
+                        "history-tab-changes",
                         "Changes",
                         palette,
                         history.tab == HistoryTab::Changes,
                         false,
                     )
+                    .snapshot(ui::snap_id!("desktop.history.tab.changes"), None)
                     .on_click(cx.listener(|shell, _, _, cx| {
                         shell.set_history_tab(HistoryTab::Changes, cx);
                     })),
@@ -240,7 +253,10 @@ pub(crate) fn render_history_modal(
 
     let detail_content = if history.loading_snapshot {
         div()
-            .snapshot("desktop.history.snapshot_loading", Some(MODAL_ID))
+            .snapshot(
+                ui::snap_id!("desktop.history.snapshot_loading"),
+                Some(MODAL_SNAPSHOT_ID),
+            )
             .p(px(24.0))
             .text_size(px(13.0))
             .text_color(palette.text_secondary)
@@ -267,8 +283,11 @@ pub(crate) fn render_history_modal(
     };
 
     let mut detail_scroll = div()
-        .id("desktop.history.content")
-        .snapshot("desktop.history.content", Some(MODAL_ID))
+        .id("history-content")
+        .snapshot(
+            ui::snap_id!("desktop.history.content"),
+            Some(MODAL_SNAPSHOT_ID),
+        )
         .flex_1()
         .min_h_0()
         .w_full()
@@ -287,8 +306,11 @@ pub(crate) fn render_history_modal(
     if let Some(notice) = &history.notice {
         right_pane = right_pane.child(
             div()
-                .id("desktop.history.notice")
-                .snapshot("desktop.history.notice", Some(MODAL_ID))
+                .id("history-notice")
+                .snapshot(
+                    ui::snap_id!("desktop.history.notice"),
+                    Some(MODAL_SNAPSHOT_ID),
+                )
                 .snapshot_text(notice.clone())
                 .px(px(20.0))
                 .py(px(8.0))
@@ -302,8 +324,11 @@ pub(crate) fn render_history_modal(
     if let Some(error) = &history.error {
         right_pane = right_pane.child(
             div()
-                .id("desktop.history.error")
-                .snapshot("desktop.history.error", Some(MODAL_ID))
+                .id("history-error")
+                .snapshot(
+                    ui::snap_id!("desktop.history.error"),
+                    Some(MODAL_SNAPSHOT_ID),
+                )
                 .snapshot_text(error.clone())
                 .px(px(20.0))
                 .py(px(8.0))
@@ -317,7 +342,10 @@ pub(crate) fn render_history_modal(
 
     let footer = if history.confirm_restore {
         div()
-            .snapshot("desktop.history.confirm_bar", Some(MODAL_ID))
+            .snapshot(
+                ui::snap_id!("desktop.history.confirm_bar"),
+                Some(MODAL_SNAPSHOT_ID),
+            )
             .px(px(20.0))
             .py(px(12.0))
             .flex_shrink(0.0)
@@ -340,23 +368,21 @@ pub(crate) fn render_history_modal(
                     .items_center()
                     .gap(px(8.0))
                     .child(
-                        action_button(
-                            "desktop.history.confirm_cancel",
-                            "Cancel",
-                            palette,
-                            false,
-                            busy,
-                        )
-                        .on_click(cx.listener(|shell, _, _, cx| shell.cancel_restore_history(cx))),
+                        action_button("history-confirm-cancel", "Cancel", palette, false, busy)
+                            .snapshot(ui::snap_id!("desktop.history.confirm_cancel"), None)
+                            .on_click(
+                                cx.listener(|shell, _, _, cx| shell.cancel_restore_history(cx)),
+                            ),
                     )
                     .child(
                         action_button(
-                            "desktop.history.confirm_restore",
+                            "history-confirm-restore",
                             "Confirm restore",
                             palette,
                             true,
                             busy,
                         )
+                        .snapshot(ui::snap_id!("desktop.history.confirm_restore"), None)
                         .on_click(cx.listener(|shell, _, _, cx| {
                             shell.confirm_restore_history(cx);
                         })),
@@ -386,7 +412,7 @@ pub(crate) fn render_history_modal(
             )
             .child(
                 action_button(
-                    "desktop.history.restore",
+                    "history-restore",
                     if restoring {
                         "Restoring..."
                     } else {
@@ -396,6 +422,7 @@ pub(crate) fn render_history_modal(
                     true,
                     !can_restore,
                 )
+                .snapshot(ui::snap_id!("desktop.history.restore"), None)
                 .on_click(cx.listener(|shell, _, _, cx| shell.request_restore_history(cx))),
             )
     };
@@ -411,7 +438,10 @@ pub(crate) fn render_history_modal(
 
     let panel = div()
         .id(MODAL_ID)
-        .snapshot(MODAL_ID, Some("desktop.shell.root"))
+        .snapshot(
+            ui::snap_id!("{MODAL_SNAPSHOT_ID}"),
+            Some("desktop.shell.root"),
+        )
         .occlude()
         .w(px(width))
         .h(px(height))
@@ -438,15 +468,21 @@ pub(crate) fn render_history_modal(
             .flex()
             .items_center()
             .justify_center()
-            .child(backdrop(
-                "desktop.history.backdrop",
-                palette,
-                cx.listener(|shell, _, _, cx| {
-                    if !shell.collab.history.as_ref().is_some_and(|h| h.restoring) {
-                        shell.close_doc_history(cx);
-                    }
-                }),
-            ))
+            .child(
+                backdrop(
+                    "history-backdrop",
+                    palette,
+                    cx.listener(|shell, _, _, cx| {
+                        if !shell.collab.history.as_ref().is_some_and(|h| h.restoring) {
+                            shell.close_doc_history(cx);
+                        }
+                    }),
+                )
+                .snapshot(
+                    ui::snap_id!("desktop.history.backdrop"),
+                    Some("desktop.shell.root"),
+                ),
+            )
             .child(panel)
             .into_any_element(),
     )
@@ -459,7 +495,10 @@ fn render_preview_snapshot(snapshot: &PageSnapshot, palette: DesktopPalette) -> 
         snapshot.title().to_owned()
     };
     let mut container = div()
-        .snapshot("desktop.history.preview_body", Some(MODAL_ID))
+        .snapshot(
+            ui::snap_id!("desktop.history.preview_body"),
+            Some(MODAL_SNAPSHOT_ID),
+        )
         .p(px(24.0))
         .flex()
         .flex_col()
@@ -529,7 +568,10 @@ fn preview_block_text(block: &BlockNode) -> Option<String> {
 
 fn render_history_diff(diff: &HistoryDiff, palette: DesktopPalette) -> Div {
     let mut container = div()
-        .snapshot("desktop.history.diff_body", Some(MODAL_ID))
+        .snapshot(
+            ui::snap_id!("desktop.history.diff_body"),
+            Some(MODAL_SNAPSHOT_ID),
+        )
         .p(px(20.0))
         .flex()
         .flex_col()
@@ -699,7 +741,7 @@ fn diff_block_card(
     div()
         .snapshot(
             ui::snap_id!("desktop.history.diff.block.{idx}"),
-            Some(MODAL_ID),
+            Some(MODAL_SNAPSHOT_ID),
         )
         .p(px(12.0))
         .rounded(px(8.0))

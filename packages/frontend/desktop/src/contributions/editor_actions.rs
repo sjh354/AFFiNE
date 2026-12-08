@@ -366,7 +366,7 @@ pub(crate) fn render_anchored_panel(
     let clamp =
         |value: f32, size: f32| value.clamp(PANEL_MARGIN, (size - PANEL_MARGIN).max(PANEL_MARGIN));
     let el = div()
-        .id("desktop.anchored_panel")
+        .id("anchored-panel")
         .absolute()
         .occlude()
         .snapshot(

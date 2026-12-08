@@ -172,8 +172,11 @@ impl Render for DragPreview {
                     DropEffect::Link => "Link",
                 };
                 div()
-                    .id("desktop.dnd.preview.badge")
-                    .snapshot("desktop.dnd.preview.badge", Some("desktop.dnd.preview"))
+                    .id("dnd-preview-badge")
+                    .snapshot(
+                        ui::snap_id!("desktop.dnd.preview.badge"),
+                        Some("desktop.dnd.preview"),
+                    )
                     .snapshot_text(label)
                     .flex_shrink(0.0)
                     .h(px(18.0))
@@ -188,8 +191,11 @@ impl Render for DragPreview {
                     .child(label)
             });
             let capsule = div()
-                .id("desktop.dnd.preview")
-                .snapshot("desktop.dnd.preview", Some("desktop.shell.root"))
+                .id("dnd-preview")
+                .snapshot(
+                    ui::snap_id!("desktop.dnd.preview"),
+                    Some("desktop.shell.root"),
+                )
                 .absolute()
                 .top(self.position.y + px(POINTER_OFFSET.1));
             // Near the right window edge the preview goes to the left of the pointer.
@@ -232,9 +238,9 @@ impl Render for DragPreview {
             let area = drop.viewport;
             let mark = drop.indicator;
             let mark = div()
-                .id("desktop.dnd.editor_drop.indicator")
+                .id("dnd-editor-drop-indicator")
                 .snapshot(
-                    "desktop.dnd.editor_drop.indicator",
+                    ui::snap_id!("desktop.dnd.editor_drop.indicator"),
                     Some("desktop.dnd.editor_drop"),
                 )
                 .absolute()
@@ -252,8 +258,11 @@ impl Render for DragPreview {
             };
             // A card frame on the canvas can reach past the editor: the editor clips it.
             div()
-                .id("desktop.dnd.editor_drop")
-                .snapshot("desktop.dnd.editor_drop", Some("desktop.shell.root"))
+                .id("dnd-editor-drop")
+                .snapshot(
+                    ui::snap_id!("desktop.dnd.editor_drop"),
+                    Some("desktop.shell.root"),
+                )
                 .absolute()
                 .left(area.left())
                 .top(area.top())
@@ -307,8 +316,11 @@ pub(crate) fn render_split_indicator(
     };
     Some(
         div()
-            .id("desktop.dnd.split_indicator")
-            .snapshot("desktop.dnd.split_indicator", Some("desktop.shell.root"))
+            .id("dnd-split-indicator")
+            .snapshot(
+                ui::snap_id!("desktop.dnd.split_indicator"),
+                Some("desktop.shell.root"),
+            )
             .absolute()
             .top_0()
             .left_0()
