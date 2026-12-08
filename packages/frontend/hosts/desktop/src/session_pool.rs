@@ -60,6 +60,7 @@ pub struct WorkspaceSessionPool {
     pending_archive_attach: Cell<bool>,
     pub(crate) in_flight_archives: RefCell<BTreeSet<String>>,
     pub(crate) archive_revision: Cell<u64>,
+    pub(crate) archive_startup_recovery: Arc<tokio::sync::OnceCell<()>>,
     cloud: RefCell<Option<Rc<NativeCloud>>>,
     /// Block search of the local workspaces. The cloud has its own for the account replicas.
     pub(crate) search: BlockSearchService,
@@ -121,6 +122,7 @@ impl WorkspaceSessionPool {
                 pending_archive_attach: Cell::default(),
                 in_flight_archives: RefCell::default(),
                 archive_revision: Cell::new(0),
+                archive_startup_recovery: Arc::new(tokio::sync::OnceCell::new()),
                 cloud: RefCell::default(),
                 search,
             }
@@ -250,14 +252,6 @@ impl WorkspaceSessionPool {
                 self.pending_archive_attach.set(true);
             }
         }
-    }
-
-    /// Flush local window sessions and SQLite storage without saving cloud replicas.
-    pub(crate) fn flush_local_workspaces(&self) -> Result<()> {
-        for workspaces in self.all_workspaces() {
-            workspaces.save();
-        }
-        self.store.flush()
     }
 
     pub(crate) fn notify_registry_changed(&self) {
@@ -534,7 +528,7 @@ impl WorkspaceSessionPool {
         self.outbox.borrow().len()
     }
 
-    fn all_workspaces(&self) -> Vec<Rc<LocalWorkspaces>> {
+    pub(crate) fn all_workspaces(&self) -> Vec<Rc<LocalWorkspaces>> {
         let windows = self.windows.borrow();
         windows
             .iter()
@@ -650,7 +644,7 @@ impl LocalDocStore for WindowStore {
             if !docs.contains_key(workspace) {
                 return None;
             }
-            let blobs = pool.store.load_blobs(workspace);
+            let blobs = pool.store.blobs(workspace);
             self.dirty.borrow_mut().remove(workspace);
             self.remember_registry_entry(entry);
             Some((name, docs, blobs, (pool.clock)()))
@@ -721,26 +715,30 @@ impl LocalDocStore for WindowStore {
     }
 
     fn load_blobs(&self, workspace_id: &str) -> BTreeMap<String, Arc<Vec<u8>>> {
-        self.live(workspace_id, |pool| pool.store.load_blobs(workspace_id))
+        self.live(workspace_id, |pool| pool.store.blobs(workspace_id))
     }
 
     /// A deleted workspace takes the blob as written, so the shell does not wait for it.
     fn put_blob(&self, workspace_id: &str, blob_id: &str, bytes: &[u8]) -> Result<()> {
         self.live(workspace_id, |pool| {
-            Some(pool.store.put_blob(workspace_id, blob_id, bytes).map(|()| {
-                pool.publish(
-                    Some(self.window),
-                    workspace_id,
-                    Change::Blob(blob_id.to_owned()),
-                );
-            }))
+            Some(
+                pool.store
+                    .write_blob(workspace_id, blob_id, bytes)
+                    .map(|()| {
+                        pool.publish(
+                            Some(self.window),
+                            workspace_id,
+                            Change::Blob(blob_id.to_owned()),
+                        );
+                    }),
+            )
         })
         .unwrap_or(Ok(()))
     }
 
     fn list_blob_metadata(&self, workspace_id: &str) -> Result<Vec<(String, u64)>> {
         self.live(workspace_id, |pool| {
-            Some(pool.store.list_blob_metadata(workspace_id))
+            Some(pool.store.blobs_meta(workspace_id))
         })
         .unwrap_or_else(|| Ok(Vec::new()))
     }

@@ -208,6 +208,47 @@ impl LocalDocStore for SqliteLocalStore {
     }
 }
 
+impl SqliteLocalStore {
+    pub(crate) fn snapshot_workspace_for_archive(&self, ws: &str) -> Result<WorkspaceFlush> {
+        if self.is_quarantined(ws) || self.is_deleted(ws) {
+            return Ok((None, None, Vec::new()));
+        }
+        let pending: Vec<PendingWrite> = self
+            .queue
+            .borrow()
+            .iter()
+            .filter(|(_, w)| w.workspace() == ws)
+            .map(|(_, w)| match w {
+                Write::Update { doc, update, .. } => PendingWrite::Update {
+                    doc: doc.clone(),
+                    update: update.clone(),
+                },
+                Write::Delete { doc, .. } => PendingWrite::Delete { doc: doc.clone() },
+                Write::Blob { blob, data, .. } => PendingWrite::Blob {
+                    key: blob.clone(),
+                    data: data.clone(),
+                },
+            })
+            .collect();
+        if !self.allows(ws)
+            && pending
+                .iter()
+                .any(|w| !matches!(w, PendingWrite::Delete { .. }))
+        {
+            self.allow(ws)?;
+        }
+        let allowed = self.allows(ws);
+        let src = allowed
+            .then(|| workspace_path(&self.data_dir, ws).ok())
+            .flatten()
+            .filter(|p| p.is_file());
+        let open = allowed
+            .then(|| self.stores.borrow().get(ws).cloned())
+            .flatten();
+        Ok((src, open, pending))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

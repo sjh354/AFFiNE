@@ -11,7 +11,7 @@
 //! pending: the next index change or [`SqliteLocalStore::flush`] writes it again.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
     io::Write as _,
@@ -33,9 +33,9 @@ mod doc_store;
 
 const INDEX_FILE: &str = "local-workspaces.json";
 const REGISTRY_DOC: &str = "workspaces";
-const SPACE_TYPE: &str = "workspace";
-const LOCAL_PEER: &str = "local";
-const BLOB_MIME: &str = "application/octet-stream";
+pub(crate) const SPACE_TYPE: &str = "workspace";
+pub(crate) const LOCAL_PEER: &str = "local";
+pub(crate) const BLOB_MIME: &str = "application/octet-stream";
 
 /// Host time in Unix milliseconds.
 pub type HostClock = Rc<dyn Fn() -> i64>;
@@ -65,7 +65,25 @@ enum Write {
         workspace: String,
         doc: String,
     },
+    Blob {
+        workspace: String,
+        blob: String,
+        data: Vec<u8>,
+    },
 }
+
+#[derive(Clone)]
+pub(crate) enum PendingWrite {
+    Update { doc: String, update: Vec<u8> },
+    Delete { doc: String },
+    Blob { key: String, data: Vec<u8> },
+}
+
+pub(crate) type WorkspaceFlush = (
+    Option<PathBuf>,
+    Option<Arc<SqliteWorkspaceStore>>,
+    Vec<PendingWrite>,
+);
 
 pub(crate) enum Change {
     Doc(String),
@@ -88,6 +106,7 @@ pub struct SqliteLocalStore {
     pending_index: RefCell<Option<LocalIndex>>,
     stores: RefCell<BTreeMap<String, Arc<SqliteWorkspaceStore>>>,
     queue: RefCell<VecDeque<(Option<u64>, Write)>>,
+    defer_io: Cell<bool>,
     on_change: Option<OnChange>,
     error: RefCell<Option<String>>,
     quarantined: RefCell<BTreeMap<String, String>>,
@@ -116,6 +135,7 @@ impl SqliteLocalStore {
             pending_index: RefCell::default(),
             stores: RefCell::default(),
             queue: RefCell::default(),
+            defer_io: Cell::new(false),
             on_change: None,
             error: RefCell::default(),
             quarantined: RefCell::default(),
@@ -150,6 +170,7 @@ impl SqliteLocalStore {
     }
 
     pub(crate) fn read_workspace(&self, workspace: &str) -> Result<StoredDocs> {
+        self.drain();
         let path = workspace_path(&self.data_dir, workspace)?;
         ensure!(
             fs::metadata(&path)?.is_file(),
@@ -164,6 +185,7 @@ impl SqliteLocalStore {
     }
 
     pub(crate) fn read_doc(&self, workspace: &str, id: &str) -> Result<Option<Vec<u8>>> {
+        self.drain();
         let store = self.store(workspace)?;
         Ok(self
             .runtime
@@ -172,11 +194,20 @@ impl SqliteLocalStore {
     }
 
     pub(crate) fn read_blob(&self, workspace: &str, id: &str) -> Result<Option<Arc<Vec<u8>>>> {
+        let mut found = None;
+        self.for_pending_blobs(workspace, |k, d| {
+            if k == id {
+                found = Some(Arc::new(d.to_vec()));
+            }
+        });
+        if found.is_some() {
+            return Ok(found);
+        }
         let store = self.store(workspace)?;
         Ok(self
             .runtime
             .block_on(store.storage().get_blob(id))?
-            .map(|blob| Arc::new(blob.data)))
+            .map(|b| Arc::new(b.data)))
     }
 
     pub(crate) fn registry(&self, include_pending: bool) -> Result<Vec<Value>> {
@@ -484,11 +515,86 @@ impl SqliteLocalStore {
                 let store = self.store(workspace)?;
                 self.runtime.block_on(store.storage().delete_doc(doc))?;
             }
+            Write::Blob {
+                workspace,
+                blob,
+                data,
+            } => self.put_blob(workspace, blob, data)?,
         }
         Ok(())
     }
 
-    fn drain(&self) {
+    pub(crate) fn with_deferred_io<R>(&self, act: impl FnOnce() -> R) -> R {
+        struct Reset<'a>(&'a Cell<bool>, bool);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.1);
+            }
+        }
+        let _reset = Reset(&self.defer_io, self.defer_io.replace(true));
+        act()
+    }
+
+    pub(crate) fn write_blob(&self, ws: &str, blob: &str, bytes: &[u8]) -> Result<()> {
+        if !self.defer_io.get() {
+            self.drain();
+            return self.put_blob(ws, blob, bytes);
+        }
+        ensure!(!self.is_deleted(ws), "workspace `{ws}` is deleted");
+        self.allow(ws)?;
+        self.queue.borrow_mut().push_back((
+            None,
+            Write::Blob {
+                workspace: ws.to_owned(),
+                blob: blob.to_owned(),
+                data: bytes.to_vec(),
+            },
+        ));
+        Ok(())
+    }
+
+    fn for_pending_blobs(&self, ws: &str, mut f: impl FnMut(&str, &[u8])) {
+        if self.allows(ws) && !self.is_quarantined(ws) && !self.is_deleted(ws) {
+            for (_, w) in &*self.queue.borrow() {
+                if let Write::Blob {
+                    workspace,
+                    blob,
+                    data,
+                } = w
+                    && workspace == ws
+                {
+                    f(blob, data);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn blobs(&self, ws: &str) -> StoredBlobs {
+        if !self.defer_io.get() {
+            self.drain();
+        }
+        let mut blobs = self.load_blobs(ws);
+        self.for_pending_blobs(ws, |k, d| {
+            blobs.insert(k.to_owned(), Arc::new(d.to_vec()));
+        });
+        blobs
+    }
+
+    pub(crate) fn blobs_meta(&self, ws: &str) -> Result<Vec<(String, u64)>> {
+        if !self.defer_io.get() {
+            self.drain();
+        }
+        let mut map: BTreeMap<_, _> = self.list_blob_metadata(ws)?.into_iter().collect();
+        self.for_pending_blobs(ws, |k, d| {
+            map.insert(k.to_owned(), d.len() as u64);
+        });
+        Ok(map.into_iter().collect())
+    }
+
+    pub(crate) fn drain(&self) {
+        if self.defer_io.get() {
+            return;
+        }
         loop {
             let result = {
                 let queue = self.queue.borrow();
@@ -522,6 +628,7 @@ impl SqliteLocalStore {
                             });
                         notify(source, &workspace, Change::DeletedDoc(doc));
                     }
+                    Write::Blob { .. } => {}
                 }
             }
         }
@@ -568,7 +675,9 @@ impl Drop for SqliteLocalStore {
 impl Write {
     fn workspace(&self) -> &str {
         match self {
-            Self::Update { workspace, .. } | Self::Delete { workspace, .. } => workspace,
+            Self::Update { workspace, .. }
+            | Self::Delete { workspace, .. }
+            | Self::Blob { workspace, .. } => workspace,
         }
     }
 }
@@ -645,7 +754,7 @@ fn preserve_quarantined_registry(
 }
 
 /// A `FULL` checkpoint, then a check that the database file holds every WAL frame.
-async fn checkpoint(store: &SqliteWorkspaceStore) -> Result<()> {
+pub(crate) async fn checkpoint(store: &SqliteWorkspaceStore) -> Result<()> {
     store.checkpoint().await?;
     let (busy, log, checkpointed) = store.storage().checkpoint_passive().await?;
     if busy != 0 || checkpointed < log {

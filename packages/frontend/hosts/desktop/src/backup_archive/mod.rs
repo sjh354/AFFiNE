@@ -6,8 +6,10 @@ mod tests;
 
 use std::{
     cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::Write as _,
+    path::{Path, PathBuf},
     rc::{Rc, Weak},
 };
 
@@ -23,18 +25,72 @@ use anyhow::{Result, ensure};
 use blocksuite_playground_doc::try_random_client_id;
 #[cfg(test)]
 use futures::channel::oneshot;
-#[cfg(test)]
-use std::path::PathBuf;
 
 use self::disk::{
     ARCHIVE_DB_FILE, ARCHIVE_META_FILE, ArchiveMeta, TempDirGuard, allocate_archive_id,
-    clean_dir_sidecars, count_pages_from_docs, other_archive_references_original_id,
-    prepare_restore_on_disk, read_archive_summary, read_original_id_before_delete,
-    recover_interrupted_restores, remove_sqlite_and_sidecars, run_on_runtime,
-    write_sqlite_snapshot,
+    clean_dir_sidecars, is_regular_file, other_archive_references_original_id,
+    prepare_restore_on_disk, read_archive_summary, read_blobs_and_docs,
+    read_original_id_before_delete, recover_interrupted_restores, remove_sqlite_and_sidecars,
+    run_on_runtime, sync_parent_dir, write_sqlite_snapshot,
 };
 pub use self::disk::{archive_root, resolve_archive_dir, validate_archive_id};
-use crate::{local_host::workspace_path, search::local_db, session_pool::WorkspaceSessionPool};
+use crate::{
+    local_host::{BLOB_MIME, PendingWrite},
+    search::local_db,
+    session_pool::WorkspaceSessionPool,
+};
+
+struct WorkspaceArchiveFlush {
+    data_dir: PathBuf,
+    source_db: Option<PathBuf>,
+    open_store: Option<std::sync::Arc<affine_client::SqliteWorkspaceStore>>,
+    pending_writes: Vec<PendingWrite>,
+}
+
+async fn read_archive_blobs_and_docs(
+    flush: &WorkspaceArchiveFlush,
+    need_docs: bool,
+) -> Result<(Vec<(String, String, Vec<u8>)>, Vec<(String, Vec<u8>)>)> {
+    if let Some(store) = &flush.open_store {
+        return read_blobs_and_docs(store.storage(), need_docs).await;
+    }
+    if let Some(src_path) = &flush.source_db {
+        let src = SqliteDocStorage::open_read_only(src_path.to_string_lossy());
+        let res = read_blobs_and_docs(&src, need_docs).await;
+        src.close().await;
+        return res;
+    }
+    Ok((Vec::new(), Vec::new()))
+}
+
+fn merge_pending_blobs(
+    blobs: Vec<(String, String, Vec<u8>)>,
+    pending: &[PendingWrite],
+) -> Vec<(String, String, Vec<u8>)> {
+    let mut merged: BTreeMap<String, (String, Vec<u8>)> = blobs
+        .into_iter()
+        .map(|(k, mime, data)| (k, (mime, data)))
+        .collect();
+    for write in pending {
+        if let PendingWrite::Blob { key, data } = write {
+            merged.insert(key.clone(), (BLOB_MIME.to_owned(), data.clone()));
+        }
+    }
+    merged
+        .into_iter()
+        .map(|(k, (mime, data))| (k, mime, data))
+        .collect()
+}
+
+struct DrainOnDrop(Weak<WorkspaceSessionPool>);
+
+impl Drop for DrainOnDrop {
+    fn drop(&mut self) {
+        if let Some(owner) = self.0.upgrade() {
+            owner.store.drain();
+        }
+    }
+}
 
 struct ArchiveLockGuard {
     pool: Weak<WorkspaceSessionPool>,
@@ -97,7 +153,49 @@ pub(crate) struct DesktopWorkspaceArchive {
 #[derive(Default)]
 struct RestoreTestHooks {
     pause_after_prepare: Option<(oneshot::Sender<PathBuf>, oneshot::Receiver<()>)>,
+    pause_list_before_scan: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
     fail_staged_cleanup: bool,
+    fail_archive_stage: bool,
+}
+
+async fn ensure_startup_recovered(
+    recovery: &tokio::sync::OnceCell<()>,
+    root: &Path,
+    data_dir: &Path,
+    known: &BTreeSet<String>,
+) -> Result<()> {
+    recovery
+        .get_or_try_init(|| async { recover_interrupted_restores(root, data_dir, known) })
+        .await?;
+    Ok(())
+}
+
+async fn cleanup_tombstoned_original_db(
+    pool: &Weak<WorkspaceSessionPool>,
+    runtime: tokio::runtime::Handle,
+    orig_id: Option<String>,
+    other_refs: bool,
+) -> Result<()> {
+    let cleanup_db = if let Some(owner) = pool.upgrade()
+        && let Some(orig_id) = orig_id
+        && !other_refs
+        && owner.store.is_deleted(&orig_id)
+        && !owner.store.allows(&orig_id)
+    {
+        local_db(owner.store.data_dir(), &orig_id).inspect(|orig_db| {
+            owner.search.discard(orig_db);
+        })
+    } else {
+        None
+    };
+    if let Some(orig_db) = cleanup_db {
+        run_on_runtime(runtime, async move {
+            remove_sqlite_and_sidecars(&orig_db);
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
 }
 
 impl DesktopWorkspaceArchive {
@@ -128,6 +226,8 @@ impl WorkspaceArchivePort for DesktopWorkspaceArchive {
 
     fn list_archived_workspaces(&self) -> ArchiveFuture<'_, Vec<ArchivedWorkspace>> {
         let pool = self.pool.clone();
+        #[cfg(test)]
+        let pause_list = self.test_hooks.borrow_mut().pause_list_before_scan.take();
         Box::pin(async move {
             let Some(pool) = pool.upgrade() else {
                 anyhow::bail!("desktop session pool closed");
@@ -135,12 +235,17 @@ impl WorkspaceArchivePort for DesktopWorkspaceArchive {
             let data_dir = pool.store.data_dir().to_path_buf();
             let root = archive_root(&data_dir);
             let known = pool.store.known_workspaces();
-            let in_flight = pool.in_flight_archives.borrow().clone();
+            let startup_recovery = pool.archive_startup_recovery.clone();
             let now_ms = (pool.clock)();
             let runtime = pool.store.runtime_handle();
             drop(pool);
+            #[cfg(test)]
+            if let Some((tx, rx)) = pause_list {
+                let _ = tx.send(());
+                let _ = rx.await;
+            }
             run_on_runtime(runtime, async move {
-                let _ = recover_interrupted_restores(&root, &data_dir, &known, &in_flight);
+                ensure_startup_recovered(&startup_recovery, &root, &data_dir, &known).await?;
                 if !root.exists() {
                     return Ok(Vec::new());
                 }
@@ -167,7 +272,7 @@ impl WorkspaceArchivePort for DesktopWorkspaceArchive {
                     let Ok(dir) = resolve_archive_dir(&root, &archive_id) else {
                         continue;
                     };
-                    if !dir.join(ARCHIVE_DB_FILE).is_file() {
+                    if !is_regular_file(&dir.join(ARCHIVE_DB_FILE)) {
                         continue;
                     }
                     if let Ok(item) = read_archive_summary(archive_id, dir, now_ms).await {
@@ -209,24 +314,21 @@ impl WorkspaceArchivePort for DesktopWorkspaceArchive {
                 anyhow::bail!("desktop session pool closed");
             };
             let data_dir = owner.store.data_dir().to_path_buf();
+            let root = archive_root(&data_dir);
             let known = owner.store.known_workspaces();
             let quarantined = owner.store.quarantined_workspaces();
-            let mut other_in_flight = owner.in_flight_archives.borrow().clone();
-            other_in_flight.remove(&archive_id);
+            let startup_recovery = owner.archive_startup_recovery.clone();
             let now_ms = (owner.clock)();
             let runtime = owner.store.runtime_handle();
             drop(owner);
 
+            let root_for_prepare = root.clone();
             let mut prepared = run_on_runtime(runtime.clone(), async move {
-                let prepared = prepare_restore_on_disk(
-                    data_dir,
-                    archive_id,
-                    known,
-                    quarantined,
-                    other_in_flight,
-                    now_ms,
-                )
-                .await?;
+                ensure_startup_recovered(&startup_recovery, &root_for_prepare, &data_dir, &known)
+                    .await?;
+                let prepared =
+                    prepare_restore_on_disk(data_dir, archive_id, known, quarantined, now_ms)
+                        .await?;
                 #[cfg(test)]
                 if let Some((tx, rx)) = pause_hook {
                     let _ = tx.send(prepared.target_path.clone());
@@ -250,14 +352,23 @@ impl WorkspaceArchivePort for DesktopWorkspaceArchive {
             drop(owner);
 
             let staged_dir = prepared.staged_archive_dir.clone();
-            run_on_runtime(runtime, async move {
+            let orig_id = (prepared.orig_id != prepared.new_id).then(|| prepared.orig_id.clone());
+            let orig_for_refs = orig_id.clone();
+            let other_refs = run_on_runtime(runtime.clone(), async move {
                 clean_dir_sidecars(&staged_dir)?;
                 #[cfg(test)]
                 anyhow::ensure!(!fail_cleanup, "injected staged archive cleanup failure");
                 fs::remove_dir_all(&staged_dir)?;
-                Ok(())
+                let other_refs = if let Some(orig) = orig_for_refs.as_deref() {
+                    other_archive_references_original_id(&root, orig).await
+                } else {
+                    false
+                };
+                Ok(other_refs)
             })
             .await?;
+
+            let _ = cleanup_tombstoned_original_db(&pool, runtime, orig_id, other_refs).await;
 
             let docs = std::mem::take(&mut prepared.docs);
             let blobs = std::mem::take(&mut prepared.blobs);
@@ -297,20 +408,15 @@ impl WorkspaceArchivePort for DesktopWorkspaceArchive {
             let data_dir = owner.store.data_dir().to_path_buf();
             let root = archive_root(&data_dir);
             let known = owner.store.known_workspaces();
-            let mut other_in_flight = owner.in_flight_archives.borrow().clone();
-            other_in_flight.remove(&archive_id);
+            let startup_recovery = owner.archive_startup_recovery.clone();
             let runtime = owner.store.runtime_handle();
             drop(owner);
 
             let runtime_task = runtime.clone();
             let root_for_task = root.clone();
             let (orig_id, other_refs) = run_on_runtime(runtime_task, async move {
-                let _ = recover_interrupted_restores(
-                    &root_for_task,
-                    &data_dir,
-                    &known,
-                    &other_in_flight,
-                );
+                ensure_startup_recovered(&startup_recovery, &root_for_task, &data_dir, &known)
+                    .await?;
                 let target = resolve_archive_dir(&root_for_task, &archive_id)?;
                 ensure!(
                     target.is_dir(),
@@ -328,30 +434,11 @@ impl WorkspaceArchivePort for DesktopWorkspaceArchive {
             })
             .await?;
 
-            let cleanup_db = if let Some(owner) = pool.upgrade() {
+            if let Some(owner) = pool.upgrade() {
                 owner.bump_archive_revision();
                 owner.notify_registry_changed();
-                if let Some(orig_id) = orig_id
-                    && !other_refs
-                    && owner.store.is_deleted(&orig_id)
-                    && !owner.store.allows(&orig_id)
-                {
-                    local_db(owner.store.data_dir(), &orig_id).inspect(|orig_db| {
-                        owner.search.discard(orig_db);
-                    })
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            if let Some(orig_db) = cleanup_db {
-                run_on_runtime(runtime, async move {
-                    remove_sqlite_and_sidecars(&orig_db);
-                    Ok(())
-                })
-                .await?;
             }
+            let _ = cleanup_tombstoned_original_db(&pool, runtime, orig_id, other_refs).await;
             Ok(())
         })
     }
@@ -359,6 +446,8 @@ impl WorkspaceArchivePort for DesktopWorkspaceArchive {
     fn archive_local_workspace(&self, snapshot: WorkspaceArchiveSnapshot) -> ArchiveFuture<'_, ()> {
         let pool = self.pool.clone();
         let ws_id = snapshot.workspace_id.clone();
+        #[cfg(test)]
+        let fail_stage = self.test_hooks.borrow().fail_archive_stage;
         let lock = self
             .pool
             .upgrade()
@@ -368,20 +457,33 @@ impl WorkspaceArchivePort for DesktopWorkspaceArchive {
                 Some(res) => res?,
                 None => anyhow::bail!("desktop session pool closed"),
             };
+            let _drain_on_drop = DrainOnDrop(pool.clone());
             let Some(owner) = pool.upgrade() else {
                 anyhow::bail!("desktop session pool closed");
             };
-            owner.flush_local_workspaces()?;
-            let data_dir = owner.store.data_dir().to_path_buf();
             let archived_at_ms = (owner.clock)();
-            let source_db = workspace_path(&data_dir, &snapshot.workspace_id)
-                .ok()
-                .filter(|path| path.is_file() && owner.store.allows(&snapshot.workspace_id));
+            let data_dir = owner.store.data_dir().to_path_buf();
+            let known = owner.store.known_workspaces();
+            let startup_recovery = owner.archive_startup_recovery.clone();
+            owner.store.with_deferred_io(|| {
+                for workspaces in owner.all_workspaces() {
+                    workspaces.save();
+                }
+            });
+            let (source_db, open_store, pending_writes) =
+                owner.store.snapshot_workspace_for_archive(&ws_id)?;
+            let flush = WorkspaceArchiveFlush {
+                data_dir,
+                source_db,
+                open_store,
+                pending_writes,
+            };
             let runtime = owner.store.runtime_handle();
             drop(owner);
 
             run_on_runtime(runtime, async move {
-                let root = archive_root(&data_dir);
+                let root = archive_root(&flush.data_dir);
+                ensure_startup_recovered(&startup_recovery, &root, &flush.data_dir, &known).await?;
                 fs::create_dir_all(&root)?;
                 let archive_id = allocate_archive_id(&root, &snapshot.workspace_id, archived_at_ms);
                 let final_dir = resolve_archive_dir(&root, &archive_id)?;
@@ -391,32 +493,23 @@ impl WorkspaceArchivePort for DesktopWorkspaceArchive {
 
                 let staging_db = staging_dir.join(ARCHIVE_DB_FILE);
                 let space_id = snapshot.workspace_id.clone();
-                let mut docs = snapshot.docs;
-                let doc_count = count_pages_from_docs(&space_id, &docs);
-
-                let mut blobs = Vec::new();
-                if let Some(src_path) = source_db {
-                    let src = SqliteDocStorage::open_read_only(src_path.to_string_lossy());
-                    let read = async {
-                        for listed in src.list_blobs().await? {
-                            if let Some(blob) = src.get_blob(&listed.key).await? {
-                                blobs.push((blob.key, blob.mime, blob.data));
-                            }
-                        }
-                        if docs.is_empty() {
-                            for doc_id in src.list_doc_ids().await? {
-                                if let Some(rec) = src.get_doc_readonly(&doc_id).await? {
-                                    docs.push((doc_id, rec.bin));
-                                }
-                            }
-                        }
-                        Ok::<_, anyhow::Error>(())
-                    }
-                    .await;
-                    src.close().await;
-                    read?;
-                }
-                write_sqlite_snapshot(&staging_db, &space_id, docs, blobs, archived_at_ms).await?;
+                let (committed_blobs, fetched_docs) =
+                    read_archive_blobs_and_docs(&flush, snapshot.docs.is_empty()).await?;
+                let blobs = merge_pending_blobs(committed_blobs, &flush.pending_writes);
+                let docs = if snapshot.docs.is_empty() {
+                    fetched_docs
+                } else {
+                    snapshot.docs
+                };
+                let doc_count = write_sqlite_snapshot(
+                    &staging_db,
+                    &space_id,
+                    docs,
+                    flush.pending_writes,
+                    blobs,
+                    archived_at_ms,
+                )
+                .await?;
 
                 let meta = ArchiveMeta {
                     original_workspace_id: snapshot.workspace_id,
@@ -428,8 +521,11 @@ impl WorkspaceArchivePort for DesktopWorkspaceArchive {
                 meta_file.write_all(&serde_json::to_vec_pretty(&meta)?)?;
                 meta_file.sync_all()?;
                 drop(meta_file);
+                #[cfg(test)]
+                anyhow::ensure!(!fail_stage, "injected archive staging failure");
 
                 fs::rename(&staging_dir, &final_dir)?;
+                sync_parent_dir(&final_dir);
                 guard.0 = None;
                 Ok(())
             })

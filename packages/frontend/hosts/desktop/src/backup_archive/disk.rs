@@ -24,7 +24,7 @@ use futures::channel::oneshot;
 use serde::{Deserialize, Serialize};
 use ui_tokens::ThemeMode;
 
-use crate::local_host::{workspace_path, workspace_registry};
+use crate::local_host::{PendingWrite, workspace_path, workspace_registry};
 
 pub(super) const ARCHIVE_DIR: &str = "deleted-workspaces";
 pub(super) const ARCHIVE_DB_FILE: &str = "storage.db";
@@ -65,6 +65,7 @@ impl Drop for TempFileGuard {
 }
 
 pub(super) struct PreparedRestore {
+    pub(super) orig_id: String,
     pub(super) new_id: String,
     pub(super) name: String,
     pub(super) docs: StoredDocs,
@@ -79,11 +80,13 @@ impl Drop for PreparedRestore {
     fn drop(&mut self) {
         if !self.committed {
             remove_sqlite_and_sidecars(&self.target_path);
-            let _ = fs::remove_file(self.staged_archive_dir.join(RESTORE_INTENT_FILE));
-            if self.staged_archive_dir.exists() && !self.original_archive_dir.exists() {
-                let _ = fs::rename(&self.staged_archive_dir, &self.original_archive_dir);
+            if self.staged_archive_dir.exists()
+                && !self.original_archive_dir.exists()
+                && fs::rename(&self.staged_archive_dir, &self.original_archive_dir).is_ok()
+            {
+                let _ = fs::remove_file(self.original_archive_dir.join(RESTORE_INTENT_FILE));
+                sync_parent_dir(&self.original_archive_dir);
             }
-            let _ = fs::remove_file(self.original_archive_dir.join(RESTORE_INTENT_FILE));
         }
     }
 }
@@ -97,14 +100,64 @@ impl Drop for TempIntentGuard {
     }
 }
 
-/// Recover interrupted restore operations after a hard exit: either remove leftovers once
-/// `target_workspace_id` is in `known_ids`, or remove the orphan DB and restore the directory.
+pub(super) fn is_regular_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.is_file())
+}
+
+pub(super) fn sync_parent_dir(path: &Path) {
+    if let Some(parent) = path.parent()
+        && let Ok(dir) = fs::File::open(parent)
+    {
+        let _ = dir.sync_all();
+    }
+}
+
+fn cleanup_orphan_restore_temps(data_dir: &Path) {
+    let Ok(probe) = workspace_path(data_dir, "probe") else {
+        return;
+    };
+    let Some(local_dir) = probe.parent() else {
+        return;
+    };
+    if !local_dir.is_dir()
+        || fs::symlink_metadata(local_dir).is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(local_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() || !ft.is_file() || !name.contains(".db.restore-") {
+            continue;
+        }
+        if name.ends_with("-wal")
+            || name.ends_with("-shm")
+            || name.ends_with(".memidx")
+            || name.ends_with(".memidx.tmp")
+        {
+            let _ = fs::remove_file(entry.path());
+        } else {
+            remove_sqlite_and_sidecars(&entry.path());
+        }
+    }
+}
+
+/// Recover interrupted restore operations after a hard exit: remove crash orphans and either
+/// drop `.restoring-*` once `target_workspace_id` is registered with its DB file on disk, or
+/// remove the orphan DB and move the archive back.
 pub(super) fn recover_interrupted_restores(
     root: &Path,
     data_dir: &Path,
     known_ids: &BTreeSet<String>,
-    in_flight_archive_ids: &BTreeSet<String>,
 ) -> Result<()> {
+    cleanup_orphan_restore_temps(data_dir);
     if !root.exists() {
         return Ok(());
     }
@@ -123,38 +176,66 @@ pub(super) fn recover_interrupted_restores(
             continue;
         }
         let path = entry.path();
-        if name.starts_with(".restoring-") {
+        if name.starts_with(".staging-") {
+            let _ = clean_dir_sidecars(&path);
+            let _ = fs::remove_dir_all(&path);
+        } else if name.starts_with(".restoring-") {
             let intent_path = path.join(RESTORE_INTENT_FILE);
-            let Ok(bytes) = fs::read(&intent_path) else {
-                continue;
-            };
-            let Ok(intent) = serde_json::from_slice::<RestoreIntent>(&bytes) else {
-                continue;
-            };
-            if in_flight_archive_ids.contains(&intent.archive_id)
-                || validate_archive_id(&intent.archive_id).is_err()
-                || validate_archive_id(&intent.target_workspace_id).is_err()
-                || intent.target_workspace_id == LOCAL_REGISTRY_WORKSPACE_ID
+            let parsed = fs::read(&intent_path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<RestoreIntent>(&bytes).ok())
+                .filter(|intent| {
+                    validate_archive_id(&intent.archive_id).is_ok()
+                        && validate_archive_id(&intent.target_workspace_id).is_ok()
+                        && intent.target_workspace_id != LOCAL_REGISTRY_WORKSPACE_ID
+                });
+            if let Some(intent) = &parsed
+                && known_ids.contains(&intent.target_workspace_id)
+                && workspace_path(data_dir, &intent.target_workspace_id)
+                    .is_ok_and(|p| is_regular_file(&p))
             {
-                continue;
-            }
-            if known_ids.contains(&intent.target_workspace_id) {
                 let _ = clean_dir_sidecars(&path);
                 let _ = fs::remove_dir_all(&path);
-            } else {
-                if let Ok(target_db) = workspace_path(data_dir, &intent.target_workspace_id) {
-                    remove_sqlite_and_sidecars(&target_db);
-                }
-                let _ = fs::remove_file(&intent_path);
-                if let Ok(orig_dir) = resolve_archive_dir(root, &intent.archive_id)
-                    && !orig_dir.exists()
-                {
-                    let _ = fs::rename(&path, &orig_dir);
-                }
+                continue;
             }
-        } else if validate_archive_id(&name).is_ok() && !in_flight_archive_ids.contains(&name) {
+            if let Some(intent) = &parsed
+                && let Ok(target_db) = workspace_path(data_dir, &intent.target_workspace_id)
+            {
+                remove_sqlite_and_sidecars(&target_db);
+            }
+            let db_path = path.join(ARCHIVE_DB_FILE);
+            if !is_regular_file(&db_path) {
+                let _ = clean_dir_sidecars(&path);
+                let _ = fs::remove_dir_all(&path);
+                continue;
+            }
+            let preferred_dir = parsed
+                .as_ref()
+                .and_then(|intent| resolve_archive_dir(root, &intent.archive_id).ok())
+                .filter(|dir| !dir.exists());
+            let dest_dir = match preferred_dir {
+                Some(dir) => Ok(dir),
+                None => {
+                    let preferred = fs::read(path.join(ARCHIVE_META_FILE))
+                        .ok()
+                        .and_then(|bytes| serde_json::from_slice::<ArchiveMeta>(&bytes).ok())
+                        .map(|meta| meta.original_workspace_id)
+                        .filter(|id| !id.trim().is_empty())
+                        .or_else(|| parsed.map(|intent| intent.archive_id));
+                    let base = preferred.as_deref().unwrap_or("recovered");
+                    let recovered_id = allocate_archive_id(root, base, archive_mtime_ms(&db_path));
+                    resolve_archive_dir(root, &recovered_id)
+                }
+            };
+            if let Ok(dest_dir) = dest_dir
+                && fs::rename(&path, &dest_dir).is_ok()
+            {
+                let _ = fs::remove_file(dest_dir.join(RESTORE_INTENT_FILE));
+                sync_parent_dir(&dest_dir);
+            }
+        } else if validate_archive_id(&name).is_ok() {
             let intent_path = path.join(RESTORE_INTENT_FILE);
-            if intent_path.is_file()
+            if is_regular_file(&intent_path)
                 && let Ok(bytes) = fs::read(&intent_path)
                 && let Ok(intent) = serde_json::from_slice::<RestoreIntent>(&bytes)
                 && validate_archive_id(&intent.target_workspace_id).is_ok()
@@ -329,9 +410,10 @@ pub(super) async fn write_sqlite_snapshot(
     dst_path: &Path,
     space_id: &str,
     docs: Vec<(String, Vec<u8>)>,
+    pending_writes: Vec<PendingWrite>,
     blobs: Vec<(String, String, Vec<u8>)>,
     timestamp_ms: i64,
-) -> Result<()> {
+) -> Result<usize> {
     let dst = SqliteDocStorage::new(dst_path.to_string_lossy().into_owned());
     dst.connect().await?;
     let timestamp = millis_to_naive_utc(timestamp_ms);
@@ -345,15 +427,58 @@ pub(super) async fn write_sqlite_snapshot(
             })
             .await?;
         }
+        let mut deleted_docs = BTreeSet::new();
+        for write in pending_writes {
+            match write {
+                PendingWrite::Delete { doc } => {
+                    deleted_docs.insert(doc.clone());
+                    dst.delete_doc(&doc).await?;
+                }
+                PendingWrite::Update { doc, update } => {
+                    if !deleted_docs.contains(&doc) {
+                        dst.push_update(&doc, &update, timestamp_ms).await?;
+                    }
+                }
+                PendingWrite::Blob { .. } => {}
+            }
+        }
         for (key, mime, data) in blobs {
             dst.set_blob(SetBlob { key, data, mime }).await?;
         }
+        let root_docs: Vec<(String, Vec<u8>)> = dst
+            .get_doc_readonly(space_id)
+            .await?
+            .into_iter()
+            .map(|rec| (rec.doc_id, rec.bin))
+            .collect();
+        let doc_count = count_pages_from_docs(space_id, &root_docs);
         dst.checkpoint().await?;
-        Ok::<_, anyhow::Error>(())
+        Ok::<_, anyhow::Error>(doc_count)
     }
     .await;
     dst.close().await;
     write_res
+}
+
+pub(super) async fn read_blobs_and_docs(
+    storage: &SqliteDocStorage,
+    need_docs: bool,
+) -> Result<(Vec<(String, String, Vec<u8>)>, Vec<(String, Vec<u8>)>)> {
+    let mut blobs = Vec::new();
+    for listed in storage.list_blobs().await? {
+        if let Some(blob) = storage.get_blob(&listed.key).await? {
+            blobs.push((blob.key, blob.mime, blob.data));
+        }
+    }
+    let mut docs = Vec::new();
+    if need_docs {
+        for doc_id in storage.list_doc_ids().await? {
+            if let Some(rec) = storage.get_doc_readonly(&doc_id).await? {
+                docs.push((doc_id, rec.bin));
+            }
+        }
+    }
+    Ok((blobs, docs))
 }
 
 async fn read_storage_payload(
@@ -367,18 +492,11 @@ async fn read_storage_payload(
             "archived workspace tables are missing"
         );
         let space_id = storage.get_space_id().await?;
-        let mut docs = StoredDocs::new();
-        for doc_id in storage.list_doc_ids().await? {
-            if let Some(rec) = storage.get_doc_readonly(&doc_id).await? {
-                docs.insert(doc_id, vec![rec.bin]);
-            }
-        }
-        let mut blobs = Vec::new();
-        for listed in storage.list_blobs().await? {
-            if let Some(blob) = storage.get_blob(&listed.key).await? {
-                blobs.push((blob.key, blob.mime, blob.data));
-            }
-        }
+        let (blobs, doc_pairs) = read_blobs_and_docs(&storage, true).await?;
+        let docs = doc_pairs
+            .into_iter()
+            .map(|(doc_id, bin)| (doc_id, vec![bin]))
+            .collect();
         Ok::<_, anyhow::Error>((space_id, docs, blobs))
     }
     .await;
@@ -490,11 +608,9 @@ pub(super) async fn prepare_restore_on_disk(
     archive_id: String,
     known: BTreeSet<String>,
     quarantined: BTreeMap<String, String>,
-    other_in_flight: BTreeSet<String>,
     now_ms: i64,
 ) -> Result<PreparedRestore> {
     let root = archive_root(&data_dir);
-    let _ = recover_interrupted_restores(&root, &data_dir, &known, &other_in_flight);
     let archive_dir = resolve_archive_dir(&root, &archive_id)?;
     ensure!(
         archive_dir.is_dir(),
@@ -549,7 +665,15 @@ pub(super) async fn prepare_restore_on_disk(
         .iter()
         .filter_map(|(id, frames)| frames.last().map(|bin| (id.clone(), bin.clone())))
         .collect();
-    write_sqlite_snapshot(&temp_path, &new_id, doc_pairs, raw_blobs.clone(), now_ms).await?;
+    let _ = write_sqlite_snapshot(
+        &temp_path,
+        &new_id,
+        doc_pairs,
+        Vec::new(),
+        raw_blobs.clone(),
+        now_ms,
+    )
+    .await?;
 
     let intent_path = archive_dir.join(RESTORE_INTENT_FILE);
     let intent = RestoreIntent {
@@ -567,12 +691,14 @@ pub(super) async fn prepare_restore_on_disk(
         .open(&temp_path)?
         .sync_all()?;
     fs::hard_link(&temp_path, &target_path)?;
+    sync_parent_dir(&target_path);
     remove_sqlite_and_sidecars(&temp_path);
     temp_guard.0 = None;
     let mut target_guard = TempFileGuard(Some(target_path.clone()));
 
     let staged_archive_dir = root.join(format!(".restoring-{:x}", try_random_client_id()?));
     fs::rename(&archive_dir, &staged_archive_dir)?;
+    sync_parent_dir(&staged_archive_dir);
     intent_guard.0 = None;
     target_guard.0 = None;
 
@@ -581,6 +707,7 @@ pub(super) async fn prepare_restore_on_disk(
         .map(|(k, _, data)| (k, Arc::new(data)))
         .collect();
     Ok(PreparedRestore {
+        orig_id: old_id,
         new_id,
         name,
         docs,
@@ -599,7 +726,7 @@ pub(super) async fn read_original_id_before_delete(archive_dir: &Path) -> Option
         return Some(meta.original_workspace_id);
     }
     let db_path = archive_dir.join(ARCHIVE_DB_FILE);
-    if !db_path.is_file() {
+    if !is_regular_file(&db_path) {
         return None;
     }
     let storage = SqliteDocStorage::open_backup_immutable(db_path.to_string_lossy()).ok()?;
@@ -656,7 +783,7 @@ pub(super) async fn other_archive_references_original_id(
             return true;
         }
         let db_path = path.join(ARCHIVE_DB_FILE);
-        if db_path.is_file()
+        if is_regular_file(&db_path)
             && let Ok(storage) = SqliteDocStorage::open_backup_immutable(db_path.to_string_lossy())
         {
             let matches = storage.get_space_id().await.ok().flatten().as_deref() == Some(orig_id);
