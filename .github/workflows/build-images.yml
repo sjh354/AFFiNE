@@ -123,6 +123,12 @@ jobs:
         targets:
           - name: x86_64-unknown-linux-gnu
             file: server-native.x64.node
+          # 로더(packages/backend/native/index.js)가 arm64·armv7 바인딩을 정적으로 require하므로
+          # 빌드 시점에 파일이 있어야 번들링이 성공한다. 이미지는 amd64만 게시한다.
+          - name: aarch64-unknown-linux-gnu
+            file: server-native.arm64.node
+          - name: armv7-unknown-linux-gnueabihf
+            file: server-native.armv7.node
 
     steps:
       - uses: actions/checkout@v7
