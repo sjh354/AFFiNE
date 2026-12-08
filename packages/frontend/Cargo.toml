@@ -344,10 +344,62 @@ debug = 0
 
 [profile.wasm-release-size]
 inherits = "wasm-release"
-opt-level = "s"
+opt-level = "z"
 lto = false
 codegen-units = 1
 strip = "debuginfo"
+
+# Keep hot-path leaf crates at opt-level = "s" to preserve WebGL2 cold-start
+# shader compilation, image/SVG decoding, and glyph shaping throughput while
+# avoiding Brotli-11 size regressions observed on image/SVG crates under "z".
+# WebGL2 shader compilation (1)
+[profile.wasm-release-size.package.naga]
+opt-level = "s"
+# Image and Deflate/LZW codecs (10)
+[profile.wasm-release-size.package.image]
+opt-level = "s"
+[profile.wasm-release-size.package.png]
+opt-level = "s"
+[profile.wasm-release-size.package.fdeflate]
+opt-level = "s"
+[profile.wasm-release-size.package.miniz_oxide]
+opt-level = "s"
+[profile.wasm-release-size.package.flate2]
+opt-level = "s"
+[profile.wasm-release-size.package.zune-jpeg]
+opt-level = "s"
+[profile.wasm-release-size.package.zune-core]
+opt-level = "s"
+[profile.wasm-release-size.package.image-webp]
+opt-level = "s"
+[profile.wasm-release-size.package.gif]
+opt-level = "s"
+[profile.wasm-release-size.package.weezl]
+opt-level = "s"
+# SVG parsing and 2D software rasterization (7)
+[profile.wasm-release-size.package.resvg]
+opt-level = "s"
+[profile.wasm-release-size.package.usvg]
+opt-level = "s"
+[profile.wasm-release-size.package.roxmltree]
+opt-level = "s"
+[profile.wasm-release-size.package.svgtypes]
+opt-level = "s"
+[profile.wasm-release-size.package.simplecss]
+opt-level = "s"
+[profile.wasm-release-size.package.tiny-skia]
+opt-level = "s"
+[profile.wasm-release-size.package.tiny-skia-path]
+opt-level = "s"
+# Font shaping and glyph rasterization (4)
+[profile.wasm-release-size.package.harfrust]
+opt-level = "s"
+[profile.wasm-release-size.package.skrifa]
+opt-level = "s"
+[profile.wasm-release-size.package.swash]
+opt-level = "s"
+[profile.wasm-release-size.package.zeno]
+opt-level = "s"
 
 [profile.wasm-worker-size]
 inherits = "release"
