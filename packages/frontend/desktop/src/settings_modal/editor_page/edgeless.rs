@@ -15,14 +15,16 @@ use ui::{
 use ui_tokens::ThemeMode;
 
 use super::{
+    DateFormatMenuState,
     edgeless_controls::{
-        CardFocusAnchor, FRAME_FILL_PALETTES, STROKE_SHORT_PALETTES, TEXT_FONTS, choice_pills,
-        font_style_opts, font_weight_opts, group_card, line_width_pills, reset_button,
-        setting_row_line, swatch_strip, text_align_opts,
+        CardFocusAnchor, FRAME_FILL_PALETTES, STROKE_SHORT_PALETTES, TEXT_FONTS, font_style_opts,
+        font_weight_opts, line_width_slider, radio_group, reset_button, setting_group,
+        setting_row_line, text_align_opts,
     },
+    edgeless_dropdown::{color_dropdown, dropdown_select},
     edgeless_i18n::EdgelessStrings,
     edgeless_preview::{frame_preview, mindmap_preview, note_preview, pen_preview, text_preview},
-    edgeless_shapes::{build_connector_card, build_shapes_card},
+    edgeless_shapes::{build_connector_group, build_shapes_group},
     update_editor_setting,
 };
 use crate::{
@@ -39,6 +41,7 @@ pub(super) fn edgeless_section(
     mode: ThemeMode,
     stacked: bool,
     palette: DesktopPalette,
+    menu: &Entity<DateFormatMenuState>,
     stops: &mut FocusStops,
     window: &mut Window,
     app: &mut App,
@@ -88,7 +91,7 @@ pub(super) fn edgeless_section(
         },
     );
 
-    let note_card = build_note_card(
+    let note_group = build_note_group(
         &weak,
         defaults,
         &baseline,
@@ -96,28 +99,29 @@ pub(super) fn edgeless_section(
         mode,
         stacked,
         palette,
+        menu,
         note_anchor,
         stops,
         window,
         app,
     );
-    let text_card = build_text_card(
-        &weak, defaults, &baseline, t, mode, stacked, palette, stops, window, app,
+    let text_group = build_text_group(
+        &weak, defaults, &baseline, t, mode, stacked, palette, menu, stops, window, app,
     );
-    let frame_card = build_frame_card(
-        &weak, defaults, &baseline, t, mode, stacked, palette, stops, window, app,
+    let frame_group = build_frame_group(
+        &weak, defaults, &baseline, t, mode, stacked, palette, menu, stops, window, app,
     );
-    let pen_card = build_pen_card(
-        &weak, defaults, &baseline, t, mode, stacked, palette, stops, window, app,
+    let pen_group = build_pen_group(
+        &weak, defaults, &baseline, t, mode, stacked, palette, menu, stops, window, app,
     );
-    let mindmap_card = build_mindmap_card(
-        &weak, defaults, &baseline, t, mode, stacked, palette, stops, window, app,
+    let mindmap_group = build_mindmap_group(
+        &weak, defaults, &baseline, t, mode, stacked, palette, menu, stops, window, app,
     );
-    let shapes_card = build_shapes_card(
-        &weak, defaults, &baseline, t, mode, stacked, palette, stops, window, app,
+    let shapes_group = build_shapes_group(
+        &weak, defaults, &baseline, t, mode, stacked, palette, menu, stops, window, app,
     );
-    let connector_card = build_connector_card(
-        &weak, defaults, &baseline, t, mode, stacked, palette, stops, window, app,
+    let connector_group = build_connector_group(
+        &weak, defaults, &baseline, t, mode, stacked, palette, menu, stops, window, app,
     );
 
     div().child(
@@ -148,18 +152,18 @@ pub(super) fn edgeless_section(
                     )
                     .child(reset_all_btn),
             )
-            .child(note_card)
-            .child(text_card)
-            .child(frame_card)
-            .child(pen_card)
-            .child(mindmap_card)
-            .child(shapes_card)
-            .child(connector_card),
+            .child(note_group)
+            .child(text_group)
+            .child(frame_group)
+            .child(pen_group)
+            .child(mindmap_group)
+            .child(shapes_group)
+            .child(connector_group),
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_note_card(
+fn build_note_group(
     weak: &WeakEntity<DesktopShellView>,
     defaults: &EdgelessDefaults,
     baseline: &EdgelessDefaults,
@@ -167,6 +171,7 @@ fn build_note_card(
     mode: ThemeMode,
     stacked: bool,
     palette: DesktopPalette,
+    menu: &Entity<DateFormatMenuState>,
     anchor: CardFocusAnchor,
     stops: &mut FocusStops,
     window: &mut Window,
@@ -213,14 +218,16 @@ fn build_note_card(
     let rows = vec![
         setting_row_line(
             t.note_background,
-            swatch_strip(
+            color_dropdown(
                 "eg-note-bg",
                 ui::snap_id!("desktop.settings.editor.edgeless_note.bg"),
                 &NOTE_BACKGROUND_PALETTES,
                 &defaults.note.background,
+                false,
                 mode,
                 palette,
                 weak,
+                menu,
                 Some(&anchor),
                 stops,
                 window,
@@ -232,14 +239,15 @@ fn build_note_card(
         ),
         setting_row_line(
             t.note_corners,
-            choice_pills(
+            dropdown_select(
                 "eg-note-corners",
                 ui::snap_id!("desktop.settings.editor.edgeless_note.corners"),
                 &corner_opts,
                 style.border_radius,
-                false,
+                mode,
                 palette,
                 weak,
+                menu,
                 None,
                 stops,
                 window,
@@ -251,14 +259,15 @@ fn build_note_card(
         ),
         setting_row_line(
             t.note_shadow,
-            choice_pills(
+            dropdown_select(
                 "eg-note-shadow",
                 ui::snap_id!("desktop.settings.editor.edgeless_note.shadow"),
                 &shadow_opts,
                 style.shadow_type,
-                false,
+                mode,
                 palette,
                 weak,
+                menu,
                 None,
                 stops,
                 window,
@@ -270,12 +279,12 @@ fn build_note_card(
         ),
         setting_row_line(
             t.note_border,
-            choice_pills(
+            radio_group(
                 "eg-note-border",
                 ui::snap_id!("desktop.settings.editor.edgeless_note.border"),
                 &border_opts,
                 style.border_style,
-                false,
+                mode,
                 palette,
                 weak,
                 None,
@@ -289,11 +298,12 @@ fn build_note_card(
         ),
         setting_row_line(
             t.note_border_thickness,
-            line_width_pills(
+            line_width_slider(
                 "eg-note-border-size",
                 ui::snap_id!("desktop.settings.editor.edgeless_note.border_size"),
                 style.border_size,
                 style.border_style == StrokeStyle::None,
+                mode,
                 palette,
                 weak,
                 stops,
@@ -306,11 +316,11 @@ fn build_note_card(
         ),
     ];
     let preview = note_preview(&defaults.note, t, mode, palette);
-    group_card(t.note_title, reset_btn, preview, rows, palette)
+    setting_group(t.note_title, reset_btn, preview, rows, true, palette)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_text_card(
+fn build_text_group(
     weak: &WeakEntity<DesktopShellView>,
     defaults: &EdgelessDefaults,
     baseline: &EdgelessDefaults,
@@ -318,6 +328,7 @@ fn build_text_card(
     mode: ThemeMode,
     stacked: bool,
     palette: DesktopPalette,
+    menu: &Entity<DateFormatMenuState>,
     stops: &mut FocusStops,
     window: &mut Window,
     app: &mut App,
@@ -348,14 +359,16 @@ fn build_text_card(
     let rows = vec![
         setting_row_line(
             t.text_color,
-            swatch_strip(
+            color_dropdown(
                 "eg-text-color",
                 ui::snap_id!("desktop.settings.editor.edgeless_text.color"),
                 &STROKE_SHORT_PALETTES,
                 &et.color,
+                false,
                 mode,
                 palette,
                 weak,
+                menu,
                 Some(&anchor),
                 stops,
                 window,
@@ -367,14 +380,15 @@ fn build_text_card(
         ),
         setting_row_line(
             t.text_font_family,
-            choice_pills(
+            dropdown_select(
                 "eg-text-font-family",
                 ui::snap_id!("desktop.settings.editor.edgeless_text.font_family"),
                 &TEXT_FONTS,
                 et.font_family,
-                false,
+                mode,
                 palette,
                 weak,
+                menu,
                 None,
                 stops,
                 window,
@@ -386,14 +400,15 @@ fn build_text_card(
         ),
         setting_row_line(
             t.text_font_style,
-            choice_pills(
+            dropdown_select(
                 "eg-text-font-style",
                 ui::snap_id!("desktop.settings.editor.edgeless_text.font_style"),
                 &style_opts,
                 et.font_style,
-                false,
+                mode,
                 palette,
                 weak,
+                menu,
                 None,
                 stops,
                 window,
@@ -405,14 +420,15 @@ fn build_text_card(
         ),
         setting_row_line(
             t.text_font_weight,
-            choice_pills(
+            dropdown_select(
                 "eg-text-font-weight",
                 ui::snap_id!("desktop.settings.editor.edgeless_text.font_weight"),
                 &weight_opts,
                 et.font_weight,
-                false,
+                mode,
                 palette,
                 weak,
+                menu,
                 None,
                 stops,
                 window,
@@ -424,12 +440,12 @@ fn build_text_card(
         ),
         setting_row_line(
             t.text_alignment,
-            choice_pills(
+            radio_group(
                 "eg-text-align",
                 ui::snap_id!("desktop.settings.editor.edgeless_text.align"),
                 &align_opts,
                 et.text_align,
-                false,
+                mode,
                 palette,
                 weak,
                 None,
@@ -443,11 +459,11 @@ fn build_text_card(
         ),
     ];
     let preview = text_preview(et, t, mode, palette);
-    group_card(t.text_title, reset_btn, preview, rows, palette)
+    setting_group(t.text_title, reset_btn, preview, rows, false, palette)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_frame_card(
+fn build_frame_group(
     weak: &WeakEntity<DesktopShellView>,
     defaults: &EdgelessDefaults,
     baseline: &EdgelessDefaults,
@@ -455,6 +471,7 @@ fn build_frame_card(
     mode: ThemeMode,
     stacked: bool,
     palette: DesktopPalette,
+    menu: &Entity<DateFormatMenuState>,
     stops: &mut FocusStops,
     window: &mut Window,
     app: &mut App,
@@ -479,14 +496,16 @@ fn build_frame_card(
     );
     let rows = vec![setting_row_line(
         t.frame_background,
-        swatch_strip(
+        color_dropdown(
             "eg-frame-bg",
             ui::snap_id!("desktop.settings.editor.edgeless_frame.bg"),
             &FRAME_FILL_PALETTES,
             &defaults.frame.background,
+            false,
             mode,
             palette,
             weak,
+            menu,
             Some(&anchor),
             stops,
             window,
@@ -497,11 +516,11 @@ fn build_frame_card(
         palette,
     )];
     let preview = frame_preview(&defaults.frame, t, mode, palette);
-    group_card(t.frame_title, reset_btn, preview, rows, palette)
+    setting_group(t.frame_title, reset_btn, preview, rows, false, palette)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_pen_card(
+fn build_pen_group(
     weak: &WeakEntity<DesktopShellView>,
     defaults: &EdgelessDefaults,
     baseline: &EdgelessDefaults,
@@ -509,6 +528,7 @@ fn build_pen_card(
     mode: ThemeMode,
     stacked: bool,
     palette: DesktopPalette,
+    menu: &Entity<DateFormatMenuState>,
     stops: &mut FocusStops,
     window: &mut Window,
     app: &mut App,
@@ -534,14 +554,16 @@ fn build_pen_card(
     let rows = vec![
         setting_row_line(
             t.pen_color,
-            swatch_strip(
+            color_dropdown(
                 "eg-pen-color",
                 ui::snap_id!("desktop.settings.editor.edgeless_pen.color"),
                 &STROKE_SHORT_PALETTES,
                 &defaults.brush.color,
+                false,
                 mode,
                 palette,
                 weak,
+                menu,
                 Some(&anchor),
                 stops,
                 window,
@@ -553,11 +575,12 @@ fn build_pen_card(
         ),
         setting_row_line(
             t.pen_thickness,
-            line_width_pills(
+            line_width_slider(
                 "eg-pen-width",
                 ui::snap_id!("desktop.settings.editor.edgeless_pen.width"),
                 defaults.brush.line_width.get(),
                 false,
+                mode,
                 palette,
                 weak,
                 stops,
@@ -574,11 +597,11 @@ fn build_pen_card(
         ),
     ];
     let preview = pen_preview(&defaults.brush, mode, palette);
-    group_card(t.pen_title, reset_btn, preview, rows, palette)
+    setting_group(t.pen_title, reset_btn, preview, rows, false, palette)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_mindmap_card(
+fn build_mindmap_group(
     weak: &WeakEntity<DesktopShellView>,
     defaults: &EdgelessDefaults,
     baseline: &EdgelessDefaults,
@@ -586,6 +609,7 @@ fn build_mindmap_card(
     mode: ThemeMode,
     stacked: bool,
     palette: DesktopPalette,
+    menu: &Entity<DateFormatMenuState>,
     stops: &mut FocusStops,
     window: &mut Window,
     app: &mut App,
@@ -622,14 +646,15 @@ fn build_mindmap_card(
     let rows = vec![
         setting_row_line(
             t.mindmap_style,
-            choice_pills(
+            dropdown_select(
                 "eg-mm-style",
                 ui::snap_id!("desktop.settings.editor.edgeless_mindmap.style"),
                 &style_opts,
                 defaults.mindmap.style,
-                false,
+                mode,
                 palette,
                 weak,
+                menu,
                 Some(&anchor),
                 stops,
                 window,
@@ -641,12 +666,12 @@ fn build_mindmap_card(
         ),
         setting_row_line(
             t.mindmap_layout,
-            choice_pills(
+            radio_group(
                 "eg-mm-layout",
                 ui::snap_id!("desktop.settings.editor.edgeless_mindmap.layout"),
                 &layout_opts,
                 defaults.mindmap.layout_type,
-                false,
+                mode,
                 palette,
                 weak,
                 None,
@@ -660,5 +685,5 @@ fn build_mindmap_card(
         ),
     ];
     let preview = mindmap_preview(&defaults.mindmap, mode, palette);
-    group_card(t.mindmap_title, reset_btn, preview, rows, palette)
+    setting_group(t.mindmap_title, reset_btn, preview, rows, false, palette)
 }

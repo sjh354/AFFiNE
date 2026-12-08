@@ -1,4 +1,5 @@
-//! Reusable controls and shared palettes for the Edgeless default property settings section.
+//! Reusable 0.27.5 controls (SettingGroup, SettingRow, RadioGroup, discrete Slider)
+//! and shared palettes for `Settings -> Editor -> Edgeless`.
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -10,8 +11,9 @@ use blocksuite_editor::{
     theme::PlaygroundTheme,
 };
 use ui::{
-    App, Div, FontWeight, InteractiveElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
+    App, AppContext, Bounds, Div, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, Render, StatefulInteractiveElement, Styled, WeakEntity, Window, canvas,
+    div, px,
 };
 use ui_tokens::ThemeMode;
 
@@ -24,6 +26,9 @@ use crate::{
     },
     workbench::DesktopShellView,
 };
+
+/// Standard 0.27.5 right-column control width (`menuTrigger`, `RadioGroup`, `Slider`).
+pub(super) const CONTROL_WIDTH: f32 = 250.0;
 
 pub(super) const STROKE_SHORT_PALETTES: [PaletteSwatch; 9] = [
     PaletteSwatch::themed("Black", "#000000", "#ffffff"),
@@ -124,8 +129,8 @@ pub(super) fn text_align_opts(t: &EdgelessStrings) -> [(&'static str, &'static s
     ]
 }
 
-/// Captures the first focusable control of a settings card so activating its `Reset` button
-/// (which becomes disabled on reset) moves focus cleanly into that card.
+/// Captures the first focusable control of a settings group so activating its `Reset` button
+/// (which becomes disabled on reset) moves focus cleanly into that group.
 #[derive(Clone, Default)]
 pub(super) struct CardFocusAnchor(Rc<RefCell<Option<FocusStop>>>);
 
@@ -176,12 +181,12 @@ fn radio_nav_index(key: &str, selected_idx: usize, len: usize) -> Option<usize> 
 }
 
 #[inline(always)]
-fn child_snap(parent: &ui::SnapshotId, suffix: &str) -> ui::SnapshotId {
+pub(super) fn child_snap(parent: &ui::SnapshotId, suffix: &str) -> ui::SnapshotId {
     ui::snap_id!("{}.{suffix}", ui::SharedString::from(parent.clone()))
 }
 
 #[inline(always)]
-fn child_snap_lower(parent: &ui::SnapshotId, suffix: &str) -> ui::SnapshotId {
+pub(super) fn child_snap_lower(parent: &ui::SnapshotId, suffix: &str) -> ui::SnapshotId {
     ui::snap_id!(
         "{}.{}",
         ui::SharedString::from(parent.clone()),
@@ -210,7 +215,7 @@ pub(super) fn reset_button(
         .px(px(8.0))
         .rounded(px(6.0))
         .border_1()
-        .bg(palette.bg_surface)
+        .bg(palette.bg_elevated)
         .text_size(px(12.0))
         .font_weight(FontWeight::MEDIUM)
         .flex()
@@ -258,18 +263,19 @@ pub(super) fn reset_button(
         btn = btn
             .border_color(palette.border)
             .text_color(palette.text_secondary)
-            .opacity(0.5);
+            .opacity(0.45);
     }
     div().child(btn)
 }
 
+/// 0.27.5 borderless two-column `SettingRow` (left semibold label, right `250px` control).
 pub(super) fn setting_row_line(
     label: &'static str,
     control: Div,
     stacked: bool,
     palette: DesktopPalette,
 ) -> Div {
-    let row = div().flex().gap(px(10.0));
+    let row = div().flex().min_h(px(32.0)).gap(px(12.0));
     (if stacked {
         row.flex_col().items_start()
     } else {
@@ -278,7 +284,7 @@ pub(super) fn setting_row_line(
     .child(
         div()
             .text_size(px(13.0))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(FontWeight::SEMIBOLD)
             .text_color(palette.text_primary)
             .flex_shrink(0.0)
             .child(label),
@@ -286,173 +292,60 @@ pub(super) fn setting_row_line(
     .child(control)
 }
 
-pub(super) fn group_card(
+/// 0.27.5 borderless Edgeless settings group (`snapshotTitle` + live preview + `SettingRow`s).
+pub(super) fn setting_group(
     title: &'static str,
     reset_btn: Div,
     preview: Div,
     rows: Vec<Div>,
+    first: bool,
     palette: DesktopPalette,
 ) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(10.0))
-        .p(px(14.0))
-        .rounded(px(10.0))
-        .border_1()
-        .border_color(palette.border)
-        .bg(palette.bg_surface)
+    let mut group = div().flex().flex_col().gap(px(14.0));
+    if !first {
+        group = group.pt(px(16.0));
+    }
+    group
         .child(
             div()
                 .flex()
-                .items_center()
-                .justify_between()
-                .pb(px(6.0))
-                .border_b_1()
-                .border_color(palette.border)
+                .flex_col()
+                .gap(px(8.0))
                 .child(
                     div()
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(palette.text_primary)
-                        .child(title),
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette.text_secondary)
+                                .child(title),
+                        )
+                        .child(reset_btn),
                 )
-                .child(reset_btn),
+                .child(preview),
         )
-        .child(preview)
         .children(rows)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn swatch_strip(
-    id: &'static str,
-    snap: ui::SnapshotId,
-    palettes: &[PaletteSwatch],
-    current: &EdgelessColor,
-    mode: ThemeMode,
-    palette: DesktopPalette,
-    shell: &WeakEntity<DesktopShellView>,
-    anchor: Option<&CardFocusAnchor>,
-    stops: &mut FocusStops,
-    window: &mut Window,
-    app: &mut App,
-    apply: impl Fn(&mut EdgelessDefaults, EdgelessColor) + Copy + 'static,
-) -> Div {
-    let theme = playground_theme(mode);
-    let selected_idx = palettes
-        .iter()
-        .position(|s| color_matches_swatch(current, *s))
-        .unwrap_or(0);
-    let stop = focus_stop(id, stops, window, app);
-    if let Some(a) = anchor {
-        a.record(&stop);
-    }
-    let group_focus = stop.handle.clone();
-    let group_focused = group_focus.is_focused(window);
-    let keyboard_focus = group_focused && window.last_input_was_keyboard();
-    let key_stop = stop.clone();
-    let key_weak = shell.clone();
-    let colors: Rc<Vec<EdgelessColor>> = Rc::new(
-        palettes
-            .iter()
-            .map(|s| EdgelessColor::from(s.to_color_value()))
-            .collect(),
-    );
-    let mut row = div()
-        .id(id)
-        .snapshot(snap.clone(), Some(MODAL_ID))
-        .snapshot_focused(group_focused)
-        .track_focus(&group_focus)
-        .p(px(2.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(if keyboard_focus {
-            palette.accent
-        } else {
-            ui::transparent_black()
-        })
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(6.0))
-        .on_key_down(move |event, window, app| {
-            if event.keystroke.modifiers.modified() {
-                return;
-            }
-            let Some(next_idx) =
-                radio_nav_index(event.keystroke.key.as_str(), selected_idx, colors.len())
-            else {
-                return;
-            };
-            key_stop.reveal(window);
-            let next = colors[next_idx].clone();
-            update_editor_setting(&key_weak, app, move |state| {
-                apply(&mut state.editor_settings.edgeless_defaults, next);
-            });
-            window.prevent_default();
-            app.stop_propagation();
-        })
-        .child(stop.probe());
-    for (idx, swatch) in palettes.iter().enumerate() {
-        let selected = color_matches_swatch(current, *swatch);
-        let down_focus = group_focus.clone();
-        let weak = shell.clone();
-        let target_color = EdgelessColor::from(swatch.to_color_value());
-        let fill = swatch.resolve_hsla(theme);
-        let mut dot = div()
-            .size(px(16.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(palette.border);
-        if swatch.is_transparent() {
-            dot = dot
-                .bg(palette.bg_canvas)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(div().w(px(10.0)).h(px(1.5)).bg(palette.text_secondary));
-        } else {
-            dot = dot.bg(fill);
-        }
-        let chip = div()
-            .id((id, idx))
-            .snapshot(child_snap_lower(&snap, swatch.key), Some(MODAL_ID))
-            .snapshot_text(swatch.key)
-            .size(px(24.0))
-            .rounded(px(12.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .border_2()
-            .border_color(if selected {
-                palette.accent
-            } else {
-                ui::transparent_black()
-            })
-            .cursor_pointer()
-            .hover(move |s| s.bg(palette.hover_overlay))
-            .on_mouse_down(MouseButton::Left, move |_, window, app| {
-                window.focus(&down_focus, app);
-            })
-            .on_click(move |_, _, app| {
-                let next = target_color.clone();
-                update_editor_setting(&weak, app, move |state| {
-                    apply(&mut state.editor_settings.edgeless_defaults, next);
-                });
-            })
-            .child(dot);
-        row = row.child(chip);
-    }
-    div().child(row)
+#[derive(Clone, Copy)]
+enum RadioVariant {
+    /// Standard 0.27.5 `RadioGroup` (`250px` switch track with elevated active pill).
+    Standard,
+    /// 0.27.5 Shape preset tabs (`w_full`, transparent track, `tertiary` active pill).
+    ShapeTabs,
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn choice_pills_with<T: Copy + PartialEq + 'static>(
+fn build_radio_group<T: Copy + PartialEq + 'static>(
     id: &'static str,
     snap: ui::SnapshotId,
     options: &[(&'static str, &'static str, T)],
     current: T,
-    disabled: bool,
+    variant: RadioVariant,
+    mode: ThemeMode,
     palette: DesktopPalette,
     anchor: Option<&CardFocusAnchor>,
     stops: &mut FocusStops,
@@ -460,120 +353,141 @@ pub(super) fn choice_pills_with<T: Copy + PartialEq + 'static>(
     app: &mut App,
     on_select: impl Fn(T, &mut App) + 'static,
 ) -> Div {
+    let tokens = crate::theme_tokens_for(mode);
+    let tok = |name| crate::theme_color(tokens, name, tokens.text_primary);
+    let track_bg = match variant {
+        RadioVariant::Standard => tok("--affine-v2-switch-switchBackground-background"),
+        RadioVariant::ShapeTabs => ui::transparent_black(),
+    };
+    let active_bg = match variant {
+        RadioVariant::Standard => tok("--affine-v2-switch-buttonBackground-active"),
+        RadioVariant::ShapeTabs => tok("--affine-v2-layer-background-tertiary"),
+    };
+    let hover_bg = match variant {
+        RadioVariant::Standard => tok("--affine-v2-switch-buttonBackground-hover"),
+        RadioVariant::ShapeTabs => palette.hover_overlay,
+    };
+    let text_idle = tok("--affine-v2-switch-fontColor-tertiary");
+    let text_active = tok("--affine-v2-switch-fontColor-primary");
+
     let on_select: Rc<dyn Fn(T, &mut App)> = Rc::new(on_select);
     let selected_idx = options
         .iter()
         .position(|(_, _, v)| *v == current)
         .unwrap_or(0);
+    let stop = focus_stop(id, stops, window, app);
+    if let Some(a) = anchor {
+        a.record(&stop);
+    }
+    let focus = stop.handle.clone();
+    let focused = focus.is_focused(window);
+    let keyboard_focus = focused && window.last_input_was_keyboard();
+    let key_stop = stop.clone();
+    let key_select = on_select.clone();
+    let values: Rc<Vec<T>> = Rc::new(options.iter().map(|(_, _, v)| *v).collect());
+
+    let (padding, gap, radius, pill_radius, height) = match variant {
+        RadioVariant::Standard => (2.0_f32, 2.0_f32, 10.0_f32, 8.0_f32, 32.0_f32),
+        RadioVariant::ShapeTabs => (0.0_f32, 4.0_f32, 8.0_f32, 8.0_f32, 28.0_f32),
+    };
+
     let mut row = div()
         .id(id)
         .snapshot(snap.clone(), Some(MODAL_ID))
-        .p(px(2.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(ui::transparent_black())
+        .snapshot_focused(focused)
+        .track_focus(&focus)
+        .relative()
         .flex()
-        .flex_wrap()
         .items_center()
-        .gap(px(4.0));
-    let mut group_focus = None;
-    if !disabled {
-        let stop = focus_stop(id, stops, window, app);
-        if let Some(a) = anchor {
-            a.record(&stop);
-        }
-        let focus = stop.handle.clone();
-        let focused = focus.is_focused(window);
-        let keyboard_focus = focused && window.last_input_was_keyboard();
-        let key_stop = stop.clone();
-        let key_select = on_select.clone();
-        let values: Rc<Vec<T>> = Rc::new(options.iter().map(|(_, _, v)| *v).collect());
-        row = row
-            .snapshot_focused(focused)
-            .track_focus(&focus)
-            .border_color(if keyboard_focus {
-                palette.accent
-            } else {
-                ui::transparent_black()
-            })
-            .on_key_down(move |event, window, app| {
-                if event.keystroke.modifiers.modified() {
-                    return;
-                }
-                let Some(next_idx) =
-                    radio_nav_index(event.keystroke.key.as_str(), selected_idx, values.len())
-                else {
-                    return;
-                };
-                key_stop.reveal(window);
-                key_select(values[next_idx], app);
-                window.prevent_default();
-                app.stop_propagation();
-            })
-            .child(stop.probe());
-        group_focus = Some(focus);
+        .h(px(height))
+        .p(px(padding))
+        .gap(px(gap))
+        .rounded(px(radius))
+        .bg(track_bg)
+        .on_key_down(move |event, window, app| {
+            if event.keystroke.modifiers.modified() {
+                return;
+            }
+            let Some(next_idx) =
+                radio_nav_index(event.keystroke.key.as_str(), selected_idx, values.len())
+            else {
+                return;
+            };
+            key_stop.reveal(window);
+            key_select(values[next_idx], app);
+            window.prevent_default();
+            app.stop_propagation();
+        })
+        .child(stop.probe());
+    if keyboard_focus {
+        row = row.child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(px(radius))
+                .border_1()
+                .border_color(palette.accent),
+        );
     }
+
+    row = match variant {
+        RadioVariant::Standard => {
+            row.style().max_size.width = Some(ui::relative(1.0).into());
+            row.w(px(CONTROL_WIDTH)).flex_shrink(0.0)
+        }
+        RadioVariant::ShapeTabs => row.w_full(),
+    };
+
     for (idx, &(key, label, value)) in options.iter().enumerate() {
         let selected = current == value;
+        let down_focus = focus.clone();
+        let click_select = on_select.clone();
         let mut pill = div()
             .id((id, idx))
             .snapshot(child_snap(&snap, key), Some(MODAL_ID))
             .snapshot_text(label)
-            .h(px(26.0))
-            .px(px(9.0))
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(if selected {
-                palette.accent
-            } else {
-                palette.border
-            })
-            .bg(if selected {
-                palette.hover_color
-            } else {
-                palette.bg_canvas
-            })
-            .text_size(px(12.0))
-            .font_weight(if selected {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::NORMAL
-            })
-            .text_color(if selected {
-                palette.text_primary
-            } else {
-                palette.text_secondary
-            })
+            .min_w_0()
+            .h(px(28.0))
+            .px(px(8.0))
+            .rounded(px(pill_radius))
             .flex()
             .items_center()
-            .child(label);
-        if disabled {
-            pill = pill.opacity(0.45);
+            .justify_center()
+            .text_size(px(12.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, move |_, window, app| {
+                window.focus(&down_focus, app);
+            })
+            .on_click(move |_, _, app| click_select(value, app))
+            .child(div().min_w_0().truncate().child(label));
+        pill = match variant {
+            RadioVariant::Standard => pill.flex_1(),
+            RadioVariant::ShapeTabs => pill.flex_grow(1.0),
+        };
+        if selected {
+            pill = pill.bg(active_bg).text_color(text_active);
+            if matches!(variant, RadioVariant::Standard) {
+                pill = pill.shadow(crate::theme_shadow(mode, "--affine-button-shadow"));
+            }
         } else {
-            let down_focus = group_focus.clone();
-            let click_select = on_select.clone();
-            pill = pill
-                .cursor_pointer()
-                .hover(move |s| s.bg(palette.hover_overlay))
-                .on_mouse_down(MouseButton::Left, move |_, window, app| {
-                    if let Some(f) = &down_focus {
-                        window.focus(f, app);
-                    }
-                })
-                .on_click(move |_, _, app| click_select(value, app));
+            pill = pill.text_color(text_idle).hover(move |s| s.bg(hover_bg));
         }
         row = row.child(pill);
     }
+
     div().child(row)
 }
 
+/// 0.27.5 `RadioGroup` bound to an `EdgelessDefaults` field.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn choice_pills<T: Copy + PartialEq + 'static>(
+pub(super) fn radio_group<T: Copy + PartialEq + 'static>(
     id: &'static str,
     snap: ui::SnapshotId,
     options: &[(&'static str, &'static str, T)],
     current: T,
-    disabled: bool,
+    mode: ThemeMode,
     palette: DesktopPalette,
     shell: &WeakEntity<DesktopShellView>,
     anchor: Option<&CardFocusAnchor>,
@@ -583,12 +497,13 @@ pub(super) fn choice_pills<T: Copy + PartialEq + 'static>(
     apply: impl Fn(&mut EdgelessDefaults, T) + Copy + 'static,
 ) -> Div {
     let weak = shell.clone();
-    choice_pills_with(
+    build_radio_group(
         id,
         snap,
         options,
         current,
-        disabled,
+        RadioVariant::Standard,
+        mode,
         palette,
         anchor,
         stops,
@@ -602,12 +517,77 @@ pub(super) fn choice_pills<T: Copy + PartialEq + 'static>(
     )
 }
 
+/// 0.27.5 full-width Shape preset tab `RadioGroup`.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn line_width_pills(
+pub(super) fn shape_tabs_radio_group<T: Copy + PartialEq + 'static>(
+    id: &'static str,
+    snap: ui::SnapshotId,
+    options: &[(&'static str, &'static str, T)],
+    current: T,
+    mode: ThemeMode,
+    palette: DesktopPalette,
+    anchor: Option<&CardFocusAnchor>,
+    stops: &mut FocusStops,
+    window: &mut Window,
+    app: &mut App,
+    on_select: impl Fn(T, &mut App) + 'static,
+) -> Div {
+    build_radio_group(
+        id,
+        snap,
+        options,
+        current,
+        RadioVariant::ShapeTabs,
+        mode,
+        palette,
+        anchor,
+        stops,
+        window,
+        app,
+        on_select,
+    )
+}
+
+struct LineWidthDrag;
+
+impl Render for LineWidthDrag {
+    fn render(&mut self, _: &mut ui::Window, _: &mut ui::Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+const SLIDER_TRACK_WIDTH: f32 = 204.0;
+const SLIDER_HIT_HEIGHT: f32 = 28.0;
+const SLIDER_NODE_HIT: f32 = 24.0;
+const SLIDER_STEP_PX: f32 = 36.0;
+const SLIDER_THUMB: f32 = 14.0;
+const SLIDER_DOT: f32 = 8.0;
+const SLIDER_KEYS: [&str; 6] = ["2", "4", "6", "8", "10", "12"];
+
+fn line_width_index(current: f64) -> usize {
+    BRUSH_LINE_WIDTHS
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| ((*a - current).abs()).total_cmp(&((*b - current).abs())))
+        .map_or(0, |(idx, _)| idx)
+}
+
+fn step_from_pointer(bounds: Bounds<Pixels>, x: Pixels) -> f64 {
+    let left = f32::from(bounds.origin.x) + SLIDER_NODE_HIT * 0.5;
+    let span = (f32::from(bounds.size.width) - SLIDER_NODE_HIT).max(1.0);
+    let frac = ((f32::from(x) - left) / span).clamp(0.0, 1.0);
+    let idx = (frac * (BRUSH_LINE_WIDTHS.len() - 1) as f32).round() as usize;
+    BRUSH_LINE_WIDTHS[idx.min(BRUSH_LINE_WIDTHS.len() - 1)]
+}
+
+/// 0.27.5 discrete step `Slider` (`2..=12px`, 6 step nodes + thumb + value readout).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn line_width_slider(
     id: &'static str,
     snap: ui::SnapshotId,
     current: f64,
     disabled: bool,
+    mode: ThemeMode,
     palette: DesktopPalette,
     shell: &WeakEntity<DesktopShellView>,
     stops: &mut FocusStops,
@@ -615,15 +595,182 @@ pub(super) fn line_width_pills(
     app: &mut App,
     apply: impl Fn(&mut EdgelessDefaults, f64) + Copy + 'static,
 ) -> Div {
-    let options: [(&str, &str, f64); 6] = [
-        ("2", "2px", BRUSH_LINE_WIDTHS[0]),
-        ("4", "4px", BRUSH_LINE_WIDTHS[1]),
-        ("6", "6px", BRUSH_LINE_WIDTHS[2]),
-        ("8", "8px", BRUSH_LINE_WIDTHS[3]),
-        ("10", "10px", BRUSH_LINE_WIDTHS[4]),
-        ("12", "12px", BRUSH_LINE_WIDTHS[5]),
-    ];
-    choice_pills(
-        id, snap, &options, current, disabled, palette, shell, None, stops, window, app, apply,
-    )
+    let tokens = crate::theme_tokens_for(mode);
+    let track_color = crate::theme_color(
+        tokens,
+        "--affine-v2-layer-insideBorder-border",
+        tokens.border,
+    );
+    let active_color = crate::theme_color(tokens, "--affine-v2-icon-primary", tokens.text_primary);
+    let selected_idx = line_width_index(current);
+    let active_w = selected_idx as f32 * SLIDER_STEP_PX;
+    let thumb_left = SLIDER_NODE_HIT * 0.5 + active_w - SLIDER_THUMB * 0.5;
+    let readout = format!("{}px", current.round() as i32);
+
+    let mut track = div()
+        .id(id)
+        .snapshot(snap.clone(), Some(MODAL_ID))
+        .snapshot_text(readout.clone())
+        .relative()
+        .w(px(SLIDER_TRACK_WIDTH))
+        .h(px(SLIDER_HIT_HEIGHT))
+        .rounded(px(6.0))
+        .flex_shrink(0.0);
+
+    let mut group_focus = None;
+    if !disabled {
+        let stop = focus_stop(id, stops, window, app);
+        let focus = stop.handle.clone();
+        let focused = focus.is_focused(window);
+        let focus_ring = focused && window.last_input_was_keyboard();
+        let bounds = stop.bounds.clone();
+        let pointer_bounds = bounds.clone();
+        let pointer_focus = focus.clone();
+        let pointer_shell = shell.clone();
+        let drag_shell = shell.clone();
+        let key_shell = shell.clone();
+        let key_stop = stop.clone();
+
+        track = track
+            .track_focus(&focus)
+            .snapshot_focused(focused)
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, move |event, window, app| {
+                window.focus(&pointer_focus, app);
+                let width = step_from_pointer(pointer_bounds.get(), event.position.x);
+                update_editor_setting(&pointer_shell, app, move |state| {
+                    apply(&mut state.editor_settings.edgeless_defaults, width);
+                });
+            })
+            .on_drag_move::<LineWidthDrag>(move |event, _, app| {
+                let width = step_from_pointer(event.bounds, event.event.position.x);
+                update_editor_setting(&drag_shell, app, move |state| {
+                    apply(&mut state.editor_settings.edgeless_defaults, width);
+                });
+            })
+            .on_key_down(move |event, window, app| {
+                if event.keystroke.modifiers.modified() {
+                    return;
+                }
+                let next_idx = match event.keystroke.key.as_str() {
+                    "left" | "down" => selected_idx.saturating_sub(1),
+                    "right" | "up" => (selected_idx + 1).min(BRUSH_LINE_WIDTHS.len() - 1),
+                    "home" => 0,
+                    "end" => BRUSH_LINE_WIDTHS.len() - 1,
+                    _ => return,
+                };
+                key_stop.reveal(window);
+                let width = BRUSH_LINE_WIDTHS[next_idx];
+                update_editor_setting(&key_shell, app, move |state| {
+                    apply(&mut state.editor_settings.edgeless_defaults, width);
+                });
+                window.prevent_default();
+                app.stop_propagation();
+            });
+        if focus_ring {
+            track = track.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(palette.accent),
+            );
+        }
+        track = track.child(
+            canvas(move |area, _, _| bounds.set(area), |_, (), _, _| {})
+                .absolute()
+                .inset_0(),
+        );
+        track
+            .interactivity()
+            .on_drag(LineWidthDrag, |_, _, _, app| app.new(|_| LineWidthDrag));
+        group_focus = Some(focus);
+    }
+
+    // 1px track bar + active filled range
+    track = track.child(
+        div()
+            .absolute()
+            .left(px(SLIDER_NODE_HIT * 0.5))
+            .top(px(13.0))
+            .w(px(SLIDER_STEP_PX * 5.0))
+            .h(px(1.0))
+            .bg(track_color)
+            .child(
+                div()
+                    .w(px(active_w))
+                    .h_full()
+                    .rounded(px(1.0))
+                    .bg(active_color),
+            ),
+    );
+
+    // 6 discrete clickable step nodes (integer-aligned 24x28 hit targets with 8px dots)
+    for (idx, (&width, &key)) in BRUSH_LINE_WIDTHS.iter().zip(SLIDER_KEYS.iter()).enumerate() {
+        let dot_color = if idx <= selected_idx {
+            active_color
+        } else {
+            track_color
+        };
+        let mut node = div()
+            .id((id, idx))
+            .snapshot(child_snap(&snap, key), Some(MODAL_ID))
+            .snapshot_text(format!("{key}px"))
+            .absolute()
+            .left(px(idx as f32 * SLIDER_STEP_PX))
+            .top_0()
+            .w(px(SLIDER_NODE_HIT))
+            .h(px(SLIDER_HIT_HEIGHT))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .size(px(SLIDER_DOT))
+                    .rounded(px(SLIDER_DOT * 0.5))
+                    .bg(dot_color),
+            );
+        if !disabled {
+            let down_focus = group_focus.clone();
+            let weak = shell.clone();
+            node = node.cursor_pointer().on_click(move |_, window, app| {
+                if let Some(f) = &down_focus {
+                    window.focus(f, app);
+                }
+                update_editor_setting(&weak, app, move |state| {
+                    apply(&mut state.editor_settings.edgeless_defaults, width);
+                });
+            });
+        }
+        track = track.child(node);
+    }
+
+    // 14px circular thumb
+    track = track.child(
+        div()
+            .absolute()
+            .left(px(thumb_left))
+            .top(px((SLIDER_HIT_HEIGHT - SLIDER_THUMB) * 0.5))
+            .size(px(SLIDER_THUMB))
+            .rounded(px(SLIDER_THUMB * 0.5))
+            .bg(active_color),
+    );
+
+    let mut val = div()
+        .w(px(36.0))
+        .flex()
+        .text_size(px(12.0))
+        .text_color(palette.text_secondary)
+        .child(readout);
+    val.style().justify_content = Some(ui::JustifyContent::FlexEnd);
+    let mut row = div().w(px(CONTROL_WIDTH)).flex_shrink(0.0);
+    row.style().max_size.width = Some(ui::relative(1.0).into());
+    let row = row
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .child(track)
+        .child(val);
+    if disabled { row.opacity(0.45) } else { row }
 }

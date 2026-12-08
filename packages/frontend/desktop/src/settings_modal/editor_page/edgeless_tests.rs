@@ -185,8 +185,8 @@ mod cases {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    fn scroll_settings(session: &Session, dy: f32) {
-        let position = session.bounds("desktop.settings.scroll").center();
+    fn scroll_region(session: &Session, region_id: &str, dy: f32) {
+        let position = session.bounds(region_id).center();
         session
             .window
             .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
@@ -207,12 +207,16 @@ mod cases {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    fn scroll_and_click(session: &Session, id: &str) {
+    fn scroll_settings(session: &Session, dy: f32) {
+        scroll_region(session, "desktop.settings.scroll", dy);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn scroll_in_region_and_click(session: &Session, region_id: &str, id: &str, step: f32) {
         for _ in 0..24 {
             let state = session.shell(|_, window, _| {
                 let elements = &window.frame_snapshot().elements;
-                let (Some(scroll), Some(target)) =
-                    (elements.get("desktop.settings.scroll"), elements.get(id))
+                let (Some(scroll), Some(target)) = (elements.get(region_id), elements.get(id))
                 else {
                     return 0;
                 };
@@ -230,9 +234,44 @@ mod cases {
                 session.click(id);
                 return;
             }
-            scroll_settings(session, if state == -1 { 260.0 } else { -260.0 });
+            if state == 0 {
+                break;
+            }
+            scroll_region(session, region_id, if state == -1 { step } else { -step });
         }
         session.click(id);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn scroll_and_click(session: &Session, id: &str) {
+        scroll_in_region_and_click(session, "desktop.settings.scroll", id, 260.0);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn select_dropdown(session: &Session, trigger_id: &str, option_suffix: &str) {
+        let menu_id = format!("{trigger_id}.menu");
+        let scroll_id = format!("{trigger_id}.scroll");
+        let option_id = format!("{trigger_id}.{option_suffix}");
+        scroll_and_click(session, trigger_id);
+        let has_scroll = session.shell(|_, window, _| {
+            let elements = &window.frame_snapshot().elements;
+            assert!(
+                elements.contains_key(&menu_id),
+                "expected dropdown menu {menu_id} to open"
+            );
+            elements.contains_key(&scroll_id)
+        });
+        if has_scroll {
+            scroll_in_region_and_click(session, &scroll_id, &option_id, 120.0);
+        } else {
+            session.click(&option_id);
+        }
+        session.shell(|_, window, _| {
+            assert!(
+                !window.frame_snapshot().elements.contains_key(&menu_id),
+                "expected dropdown menu {menu_id} to close after selecting {option_id}"
+            );
+        });
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -345,13 +384,15 @@ mod cases {
         session.click(Page::Editor.id());
 
         // Clicking default Yellow on Shape or default Grey on Connector keeps diff empty and clean.
-        scroll_and_click(
+        select_dropdown(
             &session,
-            "desktop.settings.editor.edgeless_shape.fill.yellow",
+            "desktop.settings.editor.edgeless_shape.fill",
+            "yellow",
         );
-        scroll_and_click(
+        select_dropdown(
             &session,
-            "desktop.settings.editor.edgeless_connector.color.grey",
+            "desktop.settings.editor.edgeless_connector.color",
+            "grey",
         );
         session.shell(|view, _, _| {
             let d = &view.state.editor_settings.edgeless_defaults;
@@ -360,9 +401,10 @@ mod cases {
         });
 
         // Transparent fill sets filled = false; restoring a solid swatch sets filled = true.
-        scroll_and_click(
+        select_dropdown(
             &session,
-            "desktop.settings.editor.edgeless_shape.fill.transparent",
+            "desktop.settings.editor.edgeless_shape.fill",
+            "transparent",
         );
         session.shell(|view, _, _| {
             assert!(
@@ -381,9 +423,10 @@ mod cases {
             cx.notify();
         });
         session.window.request_frame();
-        scroll_and_click(
+        select_dropdown(
             &session,
-            "desktop.settings.editor.edgeless_shape.fill.lightred",
+            "desktop.settings.editor.edgeless_shape.fill",
+            "lightred",
         );
         session.shell(|view, _, _| {
             assert!(
@@ -428,25 +471,49 @@ mod cases {
             }
         });
 
-        for id in [
-            "desktop.settings.editor.edgeless_note.bg.blue",
-            "desktop.settings.editor.edgeless_note.corners.24",
-            "desktop.settings.editor.edgeless_note.shadow.float",
-            "desktop.settings.editor.edgeless_note.border.dash",
-            "desktop.settings.editor.edgeless_note.border_size.8",
-            "desktop.settings.editor.edgeless_text.color.red",
-            "desktop.settings.editor.edgeless_text.font_family.lora",
-            "desktop.settings.editor.edgeless_text.font_style.italic",
-            "desktop.settings.editor.edgeless_text.font_weight.700",
-            "desktop.settings.editor.edgeless_text.align.center",
-            "desktop.settings.editor.edgeless_frame.bg.lightpurple",
-            "desktop.settings.editor.edgeless_pen.color.green",
-            "desktop.settings.editor.edgeless_pen.width.8",
-            "desktop.settings.editor.edgeless_mindmap.style.3",
-            "desktop.settings.editor.edgeless_mindmap.layout.radial",
+        for (trigger, opt) in [
+            ("desktop.settings.editor.edgeless_note.bg", "blue"),
+            ("desktop.settings.editor.edgeless_note.corners", "24"),
+            ("desktop.settings.editor.edgeless_note.shadow", "float"),
         ] {
-            scroll_and_click(&session, id);
+            select_dropdown(&session, trigger, opt);
         }
+        scroll_and_click(
+            &session,
+            "desktop.settings.editor.edgeless_note.border.dash",
+        );
+        scroll_and_click(
+            &session,
+            "desktop.settings.editor.edgeless_note.border_size.8",
+        );
+        for (trigger, opt) in [
+            ("desktop.settings.editor.edgeless_text.color", "red"),
+            ("desktop.settings.editor.edgeless_text.font_family", "lora"),
+            ("desktop.settings.editor.edgeless_text.font_style", "italic"),
+            ("desktop.settings.editor.edgeless_text.font_weight", "700"),
+        ] {
+            select_dropdown(&session, trigger, opt);
+        }
+        scroll_and_click(
+            &session,
+            "desktop.settings.editor.edgeless_text.align.center",
+        );
+        for (trigger, opt) in [
+            ("desktop.settings.editor.edgeless_frame.bg", "lightpurple"),
+            ("desktop.settings.editor.edgeless_pen.color", "green"),
+        ] {
+            select_dropdown(&session, trigger, opt);
+        }
+        scroll_and_click(&session, "desktop.settings.editor.edgeless_pen.width.8");
+        select_dropdown(
+            &session,
+            "desktop.settings.editor.edgeless_mindmap.style",
+            "3",
+        );
+        scroll_and_click(
+            &session,
+            "desktop.settings.editor.edgeless_mindmap.layout.radial",
+        );
 
         let shape_fills = [
             ("rect", "lightred", "#fce5e6"),
@@ -460,38 +527,95 @@ mod cases {
                 &session,
                 &format!("desktop.settings.editor.edgeless_shape.tab.{tab}"),
             );
-            scroll_and_click(
+            select_dropdown(
                 &session,
-                &format!("desktop.settings.editor.edgeless_shape.fill.{swatch}"),
+                "desktop.settings.editor.edgeless_shape.fill",
+                swatch,
             );
         }
-        for id in [
+        scroll_and_click(
+            &session,
             "desktop.settings.editor.edgeless_shape.style.scribbled",
-            "desktop.settings.editor.edgeless_shape.stroke.purple",
+        );
+        select_dropdown(
+            &session,
+            "desktop.settings.editor.edgeless_shape.stroke",
+            "purple",
+        );
+        scroll_and_click(
+            &session,
             "desktop.settings.editor.edgeless_shape.border_style.dash",
+        );
+        scroll_and_click(
+            &session,
             "desktop.settings.editor.edgeless_shape.border_width.6",
-            "desktop.settings.editor.edgeless_shape.text_color.blue",
-            "desktop.settings.editor.edgeless_shape.font_family.poppins",
-            "desktop.settings.editor.edgeless_shape.font_size.24",
-            "desktop.settings.editor.edgeless_shape.font_style.italic",
-            "desktop.settings.editor.edgeless_shape.font_weight.600",
+        );
+        for (trigger, opt) in [
+            ("desktop.settings.editor.edgeless_shape.text_color", "blue"),
+            (
+                "desktop.settings.editor.edgeless_shape.font_family",
+                "poppins",
+            ),
+            ("desktop.settings.editor.edgeless_shape.font_size", "24"),
+            (
+                "desktop.settings.editor.edgeless_shape.font_style",
+                "italic",
+            ),
+            ("desktop.settings.editor.edgeless_shape.font_weight", "600"),
+        ] {
+            select_dropdown(&session, trigger, opt);
+        }
+        scroll_and_click(
+            &session,
             "desktop.settings.editor.edgeless_shape.align.left",
-            "desktop.settings.editor.edgeless_connector.color.orange",
+        );
+
+        select_dropdown(
+            &session,
+            "desktop.settings.editor.edgeless_connector.color",
+            "orange",
+        );
+        for id in [
             "desktop.settings.editor.edgeless_connector.style.scribbled",
             "desktop.settings.editor.edgeless_connector.mode.elbowed",
             "desktop.settings.editor.edgeless_connector.stroke_style.dash",
             "desktop.settings.editor.edgeless_connector.stroke_width.6",
-            "desktop.settings.editor.edgeless_connector.front_endpoint.circle",
-            "desktop.settings.editor.edgeless_connector.rear_endpoint.diamond",
-            "desktop.settings.editor.edgeless_connector.label_color.purple",
-            "desktop.settings.editor.edgeless_connector.font_family.lora",
-            "desktop.settings.editor.edgeless_connector.font_size.20",
-            "desktop.settings.editor.edgeless_connector.font_style.italic",
-            "desktop.settings.editor.edgeless_connector.font_weight.700",
-            "desktop.settings.editor.edgeless_connector.align.right",
         ] {
             scroll_and_click(&session, id);
         }
+        for (trigger, opt) in [
+            (
+                "desktop.settings.editor.edgeless_connector.front_endpoint",
+                "circle",
+            ),
+            (
+                "desktop.settings.editor.edgeless_connector.rear_endpoint",
+                "diamond",
+            ),
+            (
+                "desktop.settings.editor.edgeless_connector.label_color",
+                "purple",
+            ),
+            (
+                "desktop.settings.editor.edgeless_connector.font_family",
+                "lora",
+            ),
+            ("desktop.settings.editor.edgeless_connector.font_size", "20"),
+            (
+                "desktop.settings.editor.edgeless_connector.font_style",
+                "italic",
+            ),
+            (
+                "desktop.settings.editor.edgeless_connector.font_weight",
+                "700",
+            ),
+        ] {
+            select_dropdown(&session, trigger, opt);
+        }
+        scroll_and_click(
+            &session,
+            "desktop.settings.editor.edgeless_connector.align.right",
+        );
 
         let saved =
             session.shell(|view, _, _| view.state.editor_settings.edgeless_defaults.clone());
@@ -804,56 +928,140 @@ mod cases {
                 break;
             }
         }
-        // Space/Enter inside a radio group must not advance to the next option.
-        let before_key = session.shell(|v, _, _| {
-            v.state
-                .editor_settings
-                .edgeless_defaults
-                .note
-                .background
-                .clone()
+        // Keyboard opens the Note Background dropdown, moves highlight, commits with Enter, and Escape closes.
+        assert!(session.press_key("enter"));
+        session.shell(|_, window, _| {
+            let elements = &window.frame_snapshot().elements;
+            assert!(elements.contains_key("desktop.settings.editor.edgeless_note.bg.menu"));
+            let violations: Vec<_> = ui::audit_frame_snapshot(window.frame_snapshot())
+                .into_iter()
+                .filter(|v| v.element_id.starts_with("desktop.settings."))
+                .collect();
+            assert_eq!(violations, Vec::new(), "frame audit failed with open menu");
         });
+        assert!(session.press_key("home"));
+        assert!(session.press_key("down"));
+        assert!(session.press_key("enter"));
+        session.shell(|v, window, _| {
+            assert_eq!(
+                v.state.editor_settings.edgeless_defaults.note.background,
+                EdgelessColor::themed("#843b06", "#ffc58f")
+            );
+            assert!(
+                !window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key("desktop.settings.editor.edgeless_note.bg.menu")
+            );
+        });
+
+        // Opening another dropdown enforces single-open exclusivity, and Escape closes menu without dismissing modal.
+        scroll_and_click(&session, "desktop.settings.editor.edgeless_note.corners");
+        scroll_and_click(&session, "desktop.settings.editor.edgeless_note.bg");
+        session.shell(|_, window, _| {
+            let elements = &window.frame_snapshot().elements;
+            assert!(!elements.contains_key("desktop.settings.editor.edgeless_note.corners.menu"));
+            assert!(elements.contains_key("desktop.settings.editor.edgeless_note.bg.menu"));
+        });
+        assert!(session.press_key("escape"));
+        session.shell(|view, window, _| {
+            assert!(view.state.modal.is_some());
+            assert!(
+                !window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key("desktop.settings.editor.edgeless_note.bg.menu")
+            );
+        });
+
+        // Switching settings page closes any open Edgeless dropdown cleanly.
+        scroll_and_click(&session, "desktop.settings.editor.edgeless_note.corners");
+        session.click(Page::Shortcuts.id());
+        session.click(Page::Editor.id());
+        session.shell(|_, window, _| {
+            assert!(
+                !window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key("desktop.settings.editor.edgeless_note.corners.menu")
+            );
+        });
+
+        // RadioGroup keyboard navigation (Space/Enter do not advance; Left/Right/Home/End switch).
+        scroll_and_click(
+            &session,
+            "desktop.settings.editor.edgeless_note.border.solid",
+        );
         let _ = session.press_key("space");
         let _ = session.press_key("enter");
         session.shell(|v, _, _| {
             assert_eq!(
-                v.state.editor_settings.edgeless_defaults.note.background,
-                before_key
-            )
-        });
-
-        // Left/Right/Home/End navigate swatches cleanly.
-        assert!(session.press_key("home"));
-        session.shell(|v, _, _| {
-            assert_eq!(
-                v.state.editor_settings.edgeless_defaults.note.background,
-                EdgelessColor::themed("#460606", "#fbb7b7")
-            )
+                v.state
+                    .editor_settings
+                    .edgeless_defaults
+                    .note
+                    .edgeless
+                    .style
+                    .border_style,
+                StrokeStyle::Solid
+            );
         });
         assert!(session.press_key("right"));
         session.shell(|v, _, _| {
             assert_eq!(
-                v.state.editor_settings.edgeless_defaults.note.background,
-                EdgelessColor::themed("#843b06", "#ffc58f")
-            )
+                v.state
+                    .editor_settings
+                    .edgeless_defaults
+                    .note
+                    .edgeless
+                    .style
+                    .border_style,
+                StrokeStyle::Dash
+            );
         });
-        assert!(session.press_key("left"));
-        session.shell(|v, _, _| {
-            assert_eq!(
-                v.state.editor_settings.edgeless_defaults.note.background,
-                EdgelessColor::themed("#460606", "#fbb7b7")
-            )
-        });
+
+        // Enabled Border thickness slider steps with keyboard arrows.
+        assert!(session.press_key("tab"));
+        assert!(session.press_key("right"));
         assert!(session.press_key("end"));
         session.shell(|v, _, _| {
             assert_eq!(
-                v.state.editor_settings.edgeless_defaults.note.background,
-                EdgelessColor::single("transparent")
-            )
+                v.state
+                    .editor_settings
+                    .edgeless_defaults
+                    .note
+                    .edgeless
+                    .style
+                    .border_size,
+                12.0
+            );
+        });
+        assert!(session.press_key("home"));
+        session.shell(|v, _, _| {
+            assert_eq!(
+                v.state
+                    .editor_settings
+                    .edgeless_defaults
+                    .note
+                    .edgeless
+                    .style
+                    .border_size,
+                2.0
+            );
         });
 
-        // Shift-Tab to dirty Note Reset and press Enter -> resets Note and moves focus to Note bg.
-        assert!(session.press_key("shift-tab"));
+        // Shift-Tab back to dirty Note Reset and press Enter -> resets Note and moves focus to Note bg.
+        for _ in 0..10 {
+            assert!(session.press_key("shift-tab"));
+            if session.shell(|_, w, _| {
+                w.frame_snapshot()
+                    .elements
+                    .get("desktop.settings.editor.edgeless_note.reset")
+                    .is_some_and(|el| el.focused)
+            }) {
+                break;
+            }
+        }
         session.shell(|_, w, _| {
             assert!(
                 w.frame_snapshot().elements["desktop.settings.editor.edgeless_note.reset"].focused
@@ -871,8 +1079,8 @@ mod cases {
             );
         });
 
-        // Mouse-clicking dirty Note Reset also moves focus cleanly into the card.
-        scroll_and_click(&session, "desktop.settings.editor.edgeless_note.bg.blue");
+        // Mouse-clicking dirty Note Reset also moves focus cleanly into the group.
+        select_dropdown(&session, "desktop.settings.editor.edgeless_note.bg", "blue");
         scroll_and_click(&session, "desktop.settings.editor.edgeless_note.reset");
         session.shell(|view, window, _| {
             assert_eq!(
@@ -963,16 +1171,38 @@ mod cases {
             ("Satoshi", "Satoshi")
         );
 
-        // Zero bare `ui::hsla(` calls remain in preview modules.
+        // Zero bare `ui::hsla(` calls remain in preview or control modules.
         for (name, src) in [
             ("edgeless_preview.rs", include_str!("edgeless_preview.rs")),
             (
                 "edgeless_mindmap_preview.rs",
                 include_str!("edgeless_mindmap_preview.rs"),
             ),
+            ("edgeless_controls.rs", include_str!("edgeless_controls.rs")),
+            ("edgeless_dropdown.rs", include_str!("edgeless_dropdown.rs")),
         ] {
             assert!(!src.contains("ui::hsla("), "bare ui::hsla in {name}");
         }
+
+        // Adaptive color display labels invert Black/White in dark mode matching 0.27.5 usePalettes.
+        use crate::settings_modal::editor_page::edgeless_dropdown::color_display_label;
+        assert_eq!(
+            color_display_label("Black", ThemeMode::Light, false),
+            "Black"
+        );
+        assert_eq!(
+            color_display_label("Black", ThemeMode::Dark, false),
+            "White"
+        );
+        assert_eq!(
+            color_display_label("White", ThemeMode::Dark, false),
+            "Black"
+        );
+        assert_eq!(color_display_label("Black", ThemeMode::Dark, true), "Black");
+        assert_eq!(
+            color_display_label("LightRed", ThemeMode::Light, false),
+            "Light Red"
+        );
     }
 
     #[cfg(not(target_family = "wasm"))]

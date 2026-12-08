@@ -1,4 +1,4 @@
-//! Shapes (5 presets) and Connector default property cards for the Edgeless settings section.
+//! Shapes (5 presets) and Connector default property groups for the Edgeless settings section.
 
 use blocksuite_editor::edgeless::{
     EdgelessColor, EdgelessDefaults, ShapePreset,
@@ -10,12 +10,14 @@ use ui::{App, Div, Entity, WeakEntity, Window};
 use ui_tokens::ThemeMode;
 
 use super::{
+    DateFormatMenuState,
     edgeless_controls::{
         CardFocusAnchor, SHAPE_FILL_PALETTES, SHAPE_FONT_SIZES, SHAPE_TEXT_SHORT_PALETTES,
-        STROKE_SHORT_PALETTES, TEXT_FONTS, choice_pills, choice_pills_with, font_style_opts,
-        font_weight_opts, group_card, line_width_pills, reset_button, setting_row_line,
-        swatch_strip, text_align_opts,
+        STROKE_SHORT_PALETTES, TEXT_FONTS, font_style_opts, font_weight_opts, line_width_slider,
+        radio_group, reset_button, setting_group, setting_row_line, shape_tabs_radio_group,
+        text_align_opts,
     },
+    edgeless_dropdown::{color_dropdown, dropdown_select},
     edgeless_i18n::EdgelessStrings,
     edgeless_preview::{connector_preview, shape_preview},
     update_editor_setting,
@@ -31,6 +33,7 @@ fn shape_preset_tabs(
     active: ShapePreset,
     state: &Entity<ShapePreset>,
     t: &EdgelessStrings,
+    mode: ThemeMode,
     palette: DesktopPalette,
     anchor: &CardFocusAnchor,
     stops: &mut FocusStops,
@@ -45,12 +48,12 @@ fn shape_preset_tabs(
         ("rounded_rect", t.shape_names[4], ShapePreset::RoundedRect),
     ];
     let state = state.clone();
-    choice_pills_with(
+    shape_tabs_radio_group(
         "eg-shape-tab",
         ui::snap_id!("desktop.settings.editor.edgeless_shape.tab"),
         &presets,
         active,
-        false,
+        mode,
         palette,
         Some(anchor),
         stops,
@@ -68,7 +71,7 @@ fn shape_preset_tabs(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn build_shapes_card(
+pub(super) fn build_shapes_group(
     weak: &WeakEntity<DesktopShellView>,
     defaults: &EdgelessDefaults,
     baseline: &EdgelessDefaults,
@@ -76,6 +79,7 @@ pub(super) fn build_shapes_card(
     mode: ThemeMode,
     stacked: bool,
     palette: DesktopPalette,
+    menu: &Entity<DateFormatMenuState>,
     stops: &mut FocusStops,
     window: &mut Window,
     app: &mut App,
@@ -126,6 +130,7 @@ pub(super) fn build_shapes_card(
         active,
         &active_entity,
         t,
+        mode,
         palette,
         &anchor,
         stops,
@@ -136,12 +141,12 @@ pub(super) fn build_shapes_card(
         tabs,
         setting_row_line(
             t.shape_style,
-            choice_pills(
+            radio_group(
                 "eg-shape-style",
                 ui::snap_id!("desktop.settings.editor.edgeless_shape.style"),
                 &shape_style_opts,
                 shape.shape_style,
-                false,
+                mode,
                 palette,
                 weak,
                 None,
@@ -155,14 +160,16 @@ pub(super) fn build_shapes_card(
         ),
         setting_row_line(
             t.shape_fill_color,
-            swatch_strip(
+            color_dropdown(
                 "eg-shape-fill",
                 ui::snap_id!("desktop.settings.editor.edgeless_shape.fill"),
                 &SHAPE_FILL_PALETTES,
                 &current_fill,
+                false,
                 mode,
                 palette,
                 weak,
+                menu,
                 None,
                 stops,
                 window,
@@ -178,14 +185,16 @@ pub(super) fn build_shapes_card(
         ),
         setting_row_line(
             t.shape_border_color,
-            swatch_strip(
+            color_dropdown(
                 "eg-shape-stroke",
                 ui::snap_id!("desktop.settings.editor.edgeless_shape.stroke"),
                 &STROKE_SHORT_PALETTES,
                 &shape.stroke_color,
+                false,
                 mode,
                 palette,
                 weak,
+                menu,
                 None,
                 stops,
                 window,
@@ -197,12 +206,12 @@ pub(super) fn build_shapes_card(
         ),
         setting_row_line(
             t.shape_border_style,
-            choice_pills(
+            radio_group(
                 "eg-shape-border-style",
                 ui::snap_id!("desktop.settings.editor.edgeless_shape.border_style"),
                 &border_style_opts,
                 shape.stroke_style,
-                false,
+                mode,
                 palette,
                 weak,
                 None,
@@ -216,11 +225,12 @@ pub(super) fn build_shapes_card(
         ),
         setting_row_line(
             t.shape_border_thickness,
-            line_width_pills(
+            line_width_slider(
                 "eg-shape-border-width",
                 ui::snap_id!("desktop.settings.editor.edgeless_shape.border_width"),
                 shape.stroke_width,
                 shape.stroke_style == StrokeStyle::None,
+                mode,
                 palette,
                 weak,
                 stops,
@@ -233,14 +243,16 @@ pub(super) fn build_shapes_card(
         ),
         setting_row_line(
             t.shape_text_color,
-            swatch_strip(
+            color_dropdown(
                 "eg-shape-text-color",
                 ui::snap_id!("desktop.settings.editor.edgeless_shape.text_color"),
                 &SHAPE_TEXT_SHORT_PALETTES,
                 &shape.color,
+                true,
                 mode,
                 palette,
                 weak,
+                menu,
                 None,
                 stops,
                 window,
@@ -252,14 +264,15 @@ pub(super) fn build_shapes_card(
         ),
         setting_row_line(
             t.text_font_family,
-            choice_pills(
+            dropdown_select(
                 "eg-shape-font-family",
                 ui::snap_id!("desktop.settings.editor.edgeless_shape.font_family"),
                 &TEXT_FONTS,
                 shape.font_family,
-                false,
+                mode,
                 palette,
                 weak,
+                menu,
                 None,
                 stops,
                 window,
@@ -271,14 +284,15 @@ pub(super) fn build_shapes_card(
         ),
         setting_row_line(
             t.shape_font_size,
-            choice_pills(
+            dropdown_select(
                 "eg-shape-font-size",
                 ui::snap_id!("desktop.settings.editor.edgeless_shape.font_size"),
                 &SHAPE_FONT_SIZES,
                 shape.font_size,
-                false,
+                mode,
                 palette,
                 weak,
+                menu,
                 None,
                 stops,
                 window,
@@ -290,14 +304,15 @@ pub(super) fn build_shapes_card(
         ),
         setting_row_line(
             t.text_font_style,
-            choice_pills(
+            dropdown_select(
                 "eg-shape-font-style",
                 ui::snap_id!("desktop.settings.editor.edgeless_shape.font_style"),
                 &font_style_opts,
                 shape.font_style,
-                false,
+                mode,
                 palette,
                 weak,
+                menu,
                 None,
                 stops,
                 window,
@@ -309,14 +324,15 @@ pub(super) fn build_shapes_card(
         ),
         setting_row_line(
             t.text_font_weight,
-            choice_pills(
+            dropdown_select(
                 "eg-shape-font-weight",
                 ui::snap_id!("desktop.settings.editor.edgeless_shape.font_weight"),
                 &weight_opts,
                 shape.font_weight,
-                false,
+                mode,
                 palette,
                 weak,
+                menu,
                 None,
                 stops,
                 window,
@@ -328,12 +344,12 @@ pub(super) fn build_shapes_card(
         ),
         setting_row_line(
             t.text_alignment,
-            choice_pills(
+            radio_group(
                 "eg-shape-align",
                 ui::snap_id!("desktop.settings.editor.edgeless_shape.align"),
                 &align_opts,
                 shape.text_align,
-                false,
+                mode,
                 palette,
                 weak,
                 None,
@@ -347,11 +363,11 @@ pub(super) fn build_shapes_card(
         ),
     ];
     let preview = shape_preview(active, shape, mode, palette);
-    group_card(t.shape_title, reset_btn, preview, rows, palette)
+    setting_group(t.shape_title, reset_btn, preview, rows, false, palette)
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn build_connector_card(
+pub(super) fn build_connector_group(
     weak: &WeakEntity<DesktopShellView>,
     defaults: &EdgelessDefaults,
     baseline: &EdgelessDefaults,
@@ -359,6 +375,7 @@ pub(super) fn build_connector_card(
     mode: ThemeMode,
     stacked: bool,
     palette: DesktopPalette,
+    menu: &Entity<DateFormatMenuState>,
     stops: &mut FocusStops,
     window: &mut Window,
     app: &mut App,
@@ -410,14 +427,16 @@ pub(super) fn build_connector_card(
     let rows = vec![
         setting_row_line(
             t.connector_color,
-            swatch_strip(
+            color_dropdown(
                 "eg-conn-color",
                 ui::snap_id!("desktop.settings.editor.edgeless_connector.color"),
                 &STROKE_SHORT_PALETTES,
                 &conn.stroke,
+                false,
                 mode,
                 palette,
                 weak,
+                menu,
                 Some(&anchor),
                 stops,
                 window,
@@ -429,12 +448,12 @@ pub(super) fn build_connector_card(
         ),
         setting_row_line(
             t.shape_style,
-            choice_pills(
+            radio_group(
                 "eg-conn-style",
                 ui::snap_id!("desktop.settings.editor.edgeless_connector.style"),
                 &rough_opts,
                 conn.rough,
-                false,
+                mode,
                 palette,
                 weak,
                 None,
@@ -448,12 +467,12 @@ pub(super) fn build_connector_card(
         ),
         setting_row_line(
             t.connector_shape,
-            choice_pills(
+            radio_group(
                 "eg-conn-mode",
                 ui::snap_id!("desktop.settings.editor.edgeless_connector.mode"),
                 &mode_opts,
                 conn.mode,
-                false,
+                mode,
                 palette,
                 weak,
                 None,
@@ -467,12 +486,12 @@ pub(super) fn build_connector_card(
         ),
         setting_row_line(
             t.shape_border_style,
-            choice_pills(
+            radio_group(
                 "eg-conn-stroke-style",
                 ui::snap_id!("desktop.settings.editor.edgeless_connector.stroke_style"),
                 &border_opts,
                 conn.stroke_style,
-                false,
+                mode,
                 palette,
                 weak,
                 None,
@@ -486,11 +505,12 @@ pub(super) fn build_connector_card(
         ),
         setting_row_line(
             t.shape_border_thickness,
-            line_width_pills(
+            line_width_slider(
                 "eg-conn-stroke-width",
                 ui::snap_id!("desktop.settings.editor.edgeless_connector.stroke_width"),
                 conn.stroke_width.get(),
                 false,
+                mode,
                 palette,
                 weak,
                 stops,
@@ -507,14 +527,15 @@ pub(super) fn build_connector_card(
         ),
         setting_row_line(
             t.connector_start_endpoint,
-            choice_pills(
+            dropdown_select(
                 "eg-conn-front-ep",
                 ui::snap_id!("desktop.settings.editor.edgeless_connector.front_endpoint"),
                 &endpoint_opts,
                 conn.front_endpoint_style,
-                false,
+                mode,
                 palette,
                 weak,
+                menu,
                 None,
                 stops,
                 window,
@@ -526,14 +547,15 @@ pub(super) fn build_connector_card(
         ),
         setting_row_line(
             t.connector_end_endpoint,
-            choice_pills(
+            dropdown_select(
                 "eg-conn-rear-ep",
                 ui::snap_id!("desktop.settings.editor.edgeless_connector.rear_endpoint"),
                 &endpoint_opts,
                 conn.rear_endpoint_style,
-                false,
+                mode,
                 palette,
                 weak,
+                menu,
                 None,
                 stops,
                 window,
@@ -545,14 +567,16 @@ pub(super) fn build_connector_card(
         ),
         setting_row_line(
             t.shape_text_color,
-            swatch_strip(
+            color_dropdown(
                 "eg-conn-label-color",
                 ui::snap_id!("desktop.settings.editor.edgeless_connector.label_color"),
                 &STROKE_SHORT_PALETTES,
                 &conn.label_style.color,
+                false,
                 mode,
                 palette,
                 weak,
+                menu,
                 None,
                 stops,
                 window,
@@ -564,14 +588,15 @@ pub(super) fn build_connector_card(
         ),
         setting_row_line(
             t.text_font_family,
-            choice_pills(
+            dropdown_select(
                 "eg-conn-font-family",
                 ui::snap_id!("desktop.settings.editor.edgeless_connector.font_family"),
                 &TEXT_FONTS,
                 conn.label_style.font_family,
-                false,
+                mode,
                 palette,
                 weak,
+                menu,
                 None,
                 stops,
                 window,
@@ -583,14 +608,15 @@ pub(super) fn build_connector_card(
         ),
         setting_row_line(
             t.shape_font_size,
-            choice_pills(
+            dropdown_select(
                 "eg-conn-font-size",
                 ui::snap_id!("desktop.settings.editor.edgeless_connector.font_size"),
                 &SHAPE_FONT_SIZES,
                 conn.label_style.font_size,
-                false,
+                mode,
                 palette,
                 weak,
+                menu,
                 None,
                 stops,
                 window,
@@ -602,14 +628,15 @@ pub(super) fn build_connector_card(
         ),
         setting_row_line(
             t.text_font_style,
-            choice_pills(
+            dropdown_select(
                 "eg-conn-font-style",
                 ui::snap_id!("desktop.settings.editor.edgeless_connector.font_style"),
                 &font_style_opts,
                 conn.label_style.font_style,
-                false,
+                mode,
                 palette,
                 weak,
+                menu,
                 None,
                 stops,
                 window,
@@ -621,14 +648,15 @@ pub(super) fn build_connector_card(
         ),
         setting_row_line(
             t.text_font_weight,
-            choice_pills(
+            dropdown_select(
                 "eg-conn-font-weight",
                 ui::snap_id!("desktop.settings.editor.edgeless_connector.font_weight"),
                 &weight_opts,
                 conn.label_style.font_weight,
-                false,
+                mode,
                 palette,
                 weak,
+                menu,
                 None,
                 stops,
                 window,
@@ -640,12 +668,12 @@ pub(super) fn build_connector_card(
         ),
         setting_row_line(
             t.text_alignment,
-            choice_pills(
+            radio_group(
                 "eg-conn-align",
                 ui::snap_id!("desktop.settings.editor.edgeless_connector.align"),
                 &align_opts,
                 conn.label_style.text_align,
-                false,
+                mode,
                 palette,
                 weak,
                 None,
@@ -659,5 +687,5 @@ pub(super) fn build_connector_card(
         ),
     ];
     let preview = connector_preview(conn, t, mode, palette);
-    group_card(t.connector_title, reset_btn, preview, rows, palette)
+    setting_group(t.connector_title, reset_btn, preview, rows, false, palette)
 }

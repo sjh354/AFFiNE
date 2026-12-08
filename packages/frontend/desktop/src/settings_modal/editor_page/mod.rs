@@ -2,6 +2,7 @@
 
 mod edgeless;
 mod edgeless_controls;
+mod edgeless_dropdown;
 mod edgeless_i18n;
 mod edgeless_mindmap_preview;
 mod edgeless_preview;
@@ -42,6 +43,10 @@ pub(super) struct DateFormatMenuState {
     highlight: usize,
     trigger_bottom_left: Option<ui::Point<ui::Pixels>>,
     blur_subscription: Option<(ui::ElementId, ui::Subscription)>,
+    /// Active Edgeless dropdown identifier (at most one open across the Editor page).
+    pub(super) edgeless_open: Option<&'static str>,
+    pub(super) edgeless_highlight: usize,
+    pub(super) edgeless_blur: Option<(ui::ElementId, ui::Subscription)>,
 }
 
 /// What a key on the date format trigger does to the menu.
@@ -83,11 +88,13 @@ pub(super) fn date_format_menu_state(
 }
 
 pub(super) fn close_date_format_if_open(menu: &Entity<DateFormatMenuState>, app: &mut App) -> bool {
-    if !menu.read(app).open {
+    let state = menu.read(app);
+    if !state.open && state.edgeless_open.is_none() {
         return false;
     }
     menu.update(app, |state, cx| {
         state.open = false;
+        state.edgeless_open = None;
         cx.notify();
     });
     true
@@ -170,6 +177,9 @@ fn date_format_selector(
         move |app: &mut App| {
             menu.update(app, |state, cx| {
                 state.open = !state.open;
+                if state.open {
+                    state.edgeless_open = None;
+                }
                 state.highlight = current_index;
                 cx.notify();
             });
@@ -227,6 +237,7 @@ fn date_format_selector(
             match effect {
                 MenuKey::Open | MenuKey::Highlight(_) => key_menu.update(app, |state, cx| {
                     state.open = true;
+                    state.edgeless_open = None;
                     state.highlight = match effect {
                         MenuKey::Highlight(index) => index,
                         _ => current_index,
@@ -645,6 +656,7 @@ impl SettingsModal {
             mode,
             stacked,
             palette,
+            &menu,
             stops,
             window,
             app,

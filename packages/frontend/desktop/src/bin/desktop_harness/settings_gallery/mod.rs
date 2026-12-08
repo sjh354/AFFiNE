@@ -521,14 +521,39 @@ pub(super) fn run_settings_gallery(out_dir: PathBuf) -> Result<()> {
 
         click_snap(&session, "desktop.settings.editor")?;
         shot("editor", &mut violations)?;
+        reveal(
+            &session,
+            "desktop.settings.editor.edgeless_note.border_size",
+        )?;
+        shot("editor-edgeless-note", &mut violations)?;
+        reveal(&session, "desktop.settings.editor.edgeless_frame.bg")?;
+        shot("editor-edgeless-note-text-frame", &mut violations)?;
         reveal(&session, "desktop.settings.editor.edgeless_mindmap.layout")?;
+        shot("editor-edgeless-pen-mindmap", &mut violations)?;
         for style in ["1", "2", "3", "4"] {
+            click_shown(&session, "desktop.settings.editor.edgeless_mindmap.style")?;
             click_shown(
                 &session,
                 &format!("desktop.settings.editor.edgeless_mindmap.style.{style}"),
             )?;
             shot(&format!("editor-mindmap-style-{style}"), &mut violations)?;
         }
+        reveal(&session, "desktop.settings.editor.edgeless_shape.align")?;
+        click_shown(
+            &session,
+            "desktop.settings.editor.edgeless_shape.font_family",
+        )?;
+        shot("editor-edgeless-shape-dropdown", &mut violations)?;
+        click_shown(
+            &session,
+            "desktop.settings.editor.edgeless_shape.font_family",
+        )?;
+        reveal(&session, "desktop.settings.editor.edgeless_connector.align")?;
+        click_shown(
+            &session,
+            "desktop.settings.editor.edgeless_connector.style.general",
+        )?;
+        shot("editor-edgeless-connector", &mut violations)?;
 
         click_snap(&session, "desktop.settings.shortcuts")?;
         shot("shortcuts", &mut violations)?;
