@@ -101,6 +101,14 @@ export class Env implements AppEnv {
     return this.DEPLOYMENT_TYPE === DeploymentType.Selfhosted;
   }
 
+  get mcpWriteEnabled() {
+    return (
+      this.dev ||
+      this.namespaces.canary ||
+      (this.selfhosted && process.env.AFFINE_MCP_WRITE_ENABLED === 'true')
+    );
+  }
+
   isFlavor(flavor: Flavor) {
     return this.FLAVOR === flavor || this.FLAVOR === Flavor.AllInOne;
   }
